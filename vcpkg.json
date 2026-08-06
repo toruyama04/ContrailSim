@@ -1,1 +1,10 @@
-{}
+{
+  "name": "fluid-solver",
+  "version": "1.0.0",
+  "dependencies": [
+    "vulkan",
+    "sdl3",
+    "glm",
+    "eigen3"
+  ]
+}
