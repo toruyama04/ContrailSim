@@ -19,7 +19,12 @@ add_library(imgui STATIC
 	${IMGUI_DIR}/imgui_widgets.cpp
 	${IMGUI_DIR}/backends/imgui_impl_vulkan.cpp
 	${IMGUI_DIR}/backends/imgui_impl_sdl3.cpp
- "include/Application.h" "src/Application.cpp")
+	"include/Application.h"
+	"include/Renderer.h"
+	"include/Solver.h"
+	"include/RenderThread.h"
+	"include/SimulationData.h"
+	"include/SolverThread.h")
 
 target_include_directories(imgui PUBLIC
 	${IMGUI_DIR}
@@ -32,8 +37,11 @@ target_link_libraries(imgui PUBLIC
 )
 
 add_executable(FluidSolver
-	src/FluidSolver.cpp
-	"src/main.cpp" "include/Application.h" "src/Application.cpp")
+	"src/Solver.cpp"
+	"src/main.cpp"
+	"src/Application.cpp"
+	"src/RenderThread.cpp"
+	"src/Renderer.cpp")
 
 target_include_directories(FluidSolver PRIVATE
 	${CMAKE_SOURCE_DIR}/include
