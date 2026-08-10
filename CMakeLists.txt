@@ -24,7 +24,8 @@ add_library(imgui STATIC
 	"include/Solver.h"
 	"include/RenderThread.h"
 	"include/SimulationData.h"
-	"include/SolverThread.h")
+	"include/SolverThread.h"
+	"include/Constants.h")
 
 target_include_directories(imgui PUBLIC
 	${IMGUI_DIR}

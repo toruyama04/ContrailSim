@@ -1,14 +1,15 @@
-#ifndef FLUIDSOLVER_INCLUDE_RENDERER_H_
-#define FLUIDSOLVER_INCLUDE_RENDERER_H_
+#pragma once
 
 namespace FluidRenderer {
 
-	class Renderer {
+class Renderer {
 
+public:
+	void Initialise(SDL_Window* window);
 
-	};
+private:
+	SDL_Window* window_ = nullptr;
+};
 
 
 } // namespace FluidRenderer
-
-#endif // FLUIDSOLVER_INCLUDE_RENDERER_H_

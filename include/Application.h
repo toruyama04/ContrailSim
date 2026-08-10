@@ -1,5 +1,4 @@
-#ifndef FLUIDSOLVER_INCLUDE_APPLICATION_H_
-#define FLUIDSOLVER_INCLUDE_APPLICATION_H_
+#pragma once
 
 #include <iostream>
 
@@ -11,6 +10,9 @@ namespace FluidApplication {
 
 class Application {
 public:
+
+	Application();
+
 	void Run();
 
 private:
@@ -22,10 +24,10 @@ private:
 
 	FluidRenderThread::RenderThread renderthread_;
 	FluidSolverThread::SolverThread solverthread_;
+	SDL_Window* window_ = nullptr;
 };
 
 
 
 } // namespace Application
 
-#endif //  FLUIDSOLVER_INCLUDE_APPLICATION_H_

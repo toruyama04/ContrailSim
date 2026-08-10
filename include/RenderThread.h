@@ -1,22 +1,22 @@
-#ifndef FLUIDSOLVER_INCLUDE_RENDERTHREAD_H_
-#define FLUIDSOLVER_INCLUDE_RENDERTHREAD_H_
+#pragma once
 
 #include "Renderer.h"
+
+#include <SDL3/SDL.h>
 
 namespace FluidRenderThread {
 
 class RenderThread {
 public:
+
+	void Initialise(SDL_Window* window);
 	void RenderLoop();
 
-	void Initialise();
 
 private:
 	FluidRenderer::Renderer renderer_;
+
 };
 
 
 } // namespace RenderThread
-
-
-#endif // FLUIDSOLVER_INCLUDE_RENDERTHREAD_H_
