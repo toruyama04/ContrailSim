@@ -6,8 +6,8 @@ int main() {
 
     try
     {
-        // FluidApplication::Application app;
-        // app.Run();
+         FluidApplication::Application app;
+         app.Run();
     }
     catch (const std::exception& e) {
         std::cout << e.what() << std::endl;

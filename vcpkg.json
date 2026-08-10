@@ -3,7 +3,10 @@
   "version": "1.0.0",
   "dependencies": [
     "vulkan",
-    "sdl3",
+    {
+      "name": "sdl3",
+      "features": ["vulkan"]
+    },
     "glm",
     "eigen3"
   ]

@@ -2,7 +2,7 @@
 project(FluidSolver LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 
-# find package
+# Add all external packages
 find_package(Vulkan REQUIRED)
 find_package(SDL3 CONFIG REQUIRED)
 find_package(glm CONFIG REQUIRED)
@@ -10,6 +10,7 @@ find_package(Eigen3 CONFIG REQUIRED)
 # find_package(OpenCL REQUIRED) will add later
 find_package(OpenMP REQUIRED)
 
+# ImGUI specific
 set(IMGUI_DIR ${CMAKE_SOURCE_DIR}/external/imgui)
 
 add_library(imgui STATIC
@@ -18,14 +19,7 @@ add_library(imgui STATIC
 	${IMGUI_DIR}/imgui_tables.cpp
 	${IMGUI_DIR}/imgui_widgets.cpp
 	${IMGUI_DIR}/backends/imgui_impl_vulkan.cpp
-	${IMGUI_DIR}/backends/imgui_impl_sdl3.cpp
-	"include/Application.h"
-	"include/Renderer.h"
-	"include/Solver.h"
-	"include/RenderThread.h"
-	"include/SimulationData.h"
-	"include/SolverThread.h"
-	"include/Constants.h")
+	${IMGUI_DIR}/backends/imgui_impl_sdl3.cpp)
 
 target_include_directories(imgui PUBLIC
 	${IMGUI_DIR}
@@ -37,6 +31,7 @@ target_link_libraries(imgui PUBLIC
 	SDL3::SDL3
 )
 
+# Main FluidSolver Project
 add_executable(FluidSolver
 	"src/Solver.cpp"
 	"src/main.cpp"
@@ -46,6 +41,10 @@ add_executable(FluidSolver
 
 target_include_directories(FluidSolver PRIVATE
 	${CMAKE_SOURCE_DIR}/include
+)
+
+target_compile_definitions(FluidSolver PRIVATE
+    VULKAN_HPP_NO_CONSTRUCTORS
 )
 
 target_link_libraries(FluidSolver PRIVATE

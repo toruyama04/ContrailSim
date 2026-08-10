@@ -2,6 +2,9 @@
 
 #include <iostream>
 
+#include <vulkan/vulkan_raii.hpp>
+#include <SDL3/SDL.h>
+
 #include "RenderThread.h"
 #include "SolverThread.h"
 
