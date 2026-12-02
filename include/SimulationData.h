@@ -1,18 +1,23 @@
 #ifndef FLUIDSOLVER_INCLUDE_SIMULATIONDATA_H_
 #define FLUIDSOLVER_INCLUDE_SIMULATIONDATA_H_
 
+#include <glm/vec2.hpp>
+
 namespace FluidSolver {
 
-// Holds Simulation Data between the render and solver threads
-// Uses Triple Buffer system to prevent race conditions and reduce stalling
+// Holds the data to pass between the simulation and renderthread
 class FluidSimulationData {
 
 public:
-	// define struct of data inside?
-
+	struct latlon {
+		float lat;
+		float lon;
+	};
 
 
 private:
+	latlon origin_;
+	latlon destination_;
 
 };
 

@@ -1,8 +1,22 @@
 #include "Renderer.h"
 
+#include "SimulationData.h"
+
 #include <vulkan/vulkan_raii.hpp>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
+
+#include <array>
+#include <cstddef>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <glm/ext/matrix_clip_space.hpp>
+#include <glm/ext/matrix_transform.hpp>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <utility>
 
 namespace {
 #ifdef NDEBUG
@@ -10,6 +24,12 @@ namespace {
 #else
 	constexpr bool enableValidationLayers = true;
 #endif
+
+	struct CameraPushConstants {
+		glm::mat4 viewProjection;
+		float planeHalfDepth;
+	};
+	static_assert(offsetof(CameraPushConstants, planeHalfDepth) == sizeof(glm::mat4));
 }
 
 namespace FluidRenderer {
@@ -24,6 +44,41 @@ void Renderer::Initialise(SDL_Window* window) {
 	CreateLogicalDevice();
 	CreateSwapChain();
 	CreateImageViews();
+	CreateCommandResources();
+	CreateEarthTexture();
+	CreateGraphicsPipeline();
+
+	// create simulationdata with render-specific info
+
+}
+
+void Renderer::Cleanup() {
+	if (deviceInitialized_) {
+		device_.waitIdle();
+	}
+
+	renderFinished_ = nullptr;
+	imageAvailable_ = nullptr;
+	commandBuffer_ = nullptr;
+	commandPool_ = nullptr;
+	graphicsPipeline_ = nullptr;
+	pipelineLayout_ = nullptr;
+	textureDescriptorSet_ = nullptr;
+	textureDescriptorPool_ = nullptr;
+	earthTextureSampler_ = nullptr;
+	earthTextureView_ = nullptr;
+	earthTexture_ = nullptr;
+	earthTextureMemory_ = nullptr;
+	textureSetLayout_ = nullptr;
+	swapChainImageViews_.clear();
+	swapChainImages_.clear();
+	swapChain_ = nullptr;
+	device_ = nullptr;
+	deviceInitialized_ = false;
+	surface_ = nullptr;
+	debugMessenger_ = nullptr;
+	instance_ = nullptr;
+	window_ = nullptr;
 }
 
 /* ---------- Initialise ---------- */
@@ -175,6 +230,7 @@ void Renderer::CreateLogicalDevice() {
 	{
 		throw std::runtime_error("Could not find a queue for graphics and present -> terminating");
 	}
+	queueFamilyIndex_ = queueIndex;
 
 	// query for Vulkan 1.3 features
 	vk::StructureChain<vk::PhysicalDeviceFeatures2,
@@ -202,7 +258,8 @@ void Renderer::CreateLogicalDevice() {
 		.ppEnabledExtensionNames = requiredDeviceExtension.data() };
 
 	device_ = vk::raii::Device(physicalDevice_, deviceCreateInfo);
-	queue = vk::raii::Queue(device_, queueIndex, 0);
+	deviceInitialized_ = true;
+	queue_ = vk::raii::Queue(device_, queueIndex, 0);
 }
 
 void Renderer::CreateSwapChain() {
@@ -254,7 +311,10 @@ void Renderer::CreateSwapChain() {
 		.presentMode = presentMode,
 		.clipped = true };
 
-	swapChain_ = vk::raii::SwapchainKHR(device_, swapChainCreateInfo);
+	swapChainCreateInfo.oldSwapchain = static_cast<VkSwapchainKHR>(*swapChain_) != VK_NULL_HANDLE
+		? *swapChain_ : vk::SwapchainKHR{};
+	vk::raii::SwapchainKHR newSwapChain(device_, swapChainCreateInfo);
+	swapChain_ = std::move(newSwapChain);
 	swapChainImages_ = swapChain_.getImages();
 }
 
@@ -271,6 +331,503 @@ void Renderer::CreateImageViews() {
 		imageViewCreateInfo.image = image;
 		swapChainImageViews_.emplace_back(device_, imageViewCreateInfo);
 	}
+}
+
+void Renderer::CreateEarthTexture() {
+	// Keep SDL surfaces scoped to this upload and convert to the pixel layout
+	// expected by the Vulkan image.
+	using SurfacePtr = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>;
+	SurfacePtr source(SDL_LoadBMP(FLUID_EARTH_BMP), SDL_DestroySurface);
+	SurfacePtr rgba(SDL_ConvertSurface(source.get(), SDL_PIXELFORMAT_RGBA32), SDL_DestroySurface);
+
+	const auto width = static_cast<uint32_t>(rgba->w);
+	const auto height = static_cast<uint32_t>(rgba->h);
+	// reject images larger than the selected device can represent as a 2D image.
+	const auto maxImageDimension = physicalDevice_.getProperties().limits.maxImageDimension2D;
+	if (width > maxImageDimension || height > maxImageDimension) {
+		throw std::runtime_error("Earth BMP dimensions exceed this device's maxImageDimension2D");
+	}
+	const vk::DeviceSize imageSize = static_cast<vk::DeviceSize>(width) * height * 4;
+	planeHalfDepth_ = 100.0f * static_cast<float>(height) / static_cast<float>(width);
+
+	// The upload buffer needs host-visible memory; the sampled image uses device-local memory.
+	const auto findMemoryType = [this](uint32_t typeFilter, vk::MemoryPropertyFlags properties) {
+		const auto memoryProperties = physicalDevice_.getMemoryProperties();
+		for (uint32_t i = 0; i < memoryProperties.memoryTypeCount; ++i) {
+			if ((typeFilter & (1u << i)) &&
+				(memoryProperties.memoryTypes[i].propertyFlags & properties) == properties) {
+				return i;
+			}
+		}
+		throw std::runtime_error("No compatible Vulkan memory type for Earth texture");
+	};
+
+	vk::raii::Buffer stagingBuffer(device_, vk::BufferCreateInfo{
+		.size = imageSize,
+		.usage = vk::BufferUsageFlagBits::eTransferSrc,
+		.sharingMode = vk::SharingMode::eExclusive
+	});
+	const auto stagingRequirements = stagingBuffer.getMemoryRequirements();
+	vk::raii::DeviceMemory stagingMemory(device_, vk::MemoryAllocateInfo{
+		.allocationSize = stagingRequirements.size,
+		.memoryTypeIndex = findMemoryType(stagingRequirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)
+	});
+	stagingBuffer.bindMemory(*stagingMemory, 0);
+
+	// SDL rows may have padding, so copy each row into tightly packed staging data.
+	auto* mappedPixels = static_cast<std::byte*>(stagingMemory.mapMemory(0, imageSize));
+	const auto* sourcePixels = static_cast<const std::byte*>(rgba->pixels);
+	for (uint32_t row = 0; row < height; ++row) {
+		std::memcpy(mappedPixels + static_cast<size_t>(row) * width * 4,
+			sourcePixels + static_cast<size_t>(row) * rgba->pitch,
+			static_cast<size_t>(width) * 4);
+	}
+	stagingMemory.unmapMemory();
+
+	const vk::ImageCreateInfo imageInfo{
+		.imageType = vk::ImageType::e2D,
+		.format = vk::Format::eR8G8B8A8Srgb,
+		.extent = { width, height, 1 },
+		.mipLevels = 1,
+		.arrayLayers = 1,
+		.samples = vk::SampleCountFlagBits::e1,
+		.tiling = vk::ImageTiling::eOptimal,
+		.usage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled,
+		.sharingMode = vk::SharingMode::eExclusive,
+		.initialLayout = vk::ImageLayout::eUndefined
+	};
+	earthTexture_ = vk::raii::Image(device_, imageInfo);
+	const auto imageRequirements = earthTexture_.getMemoryRequirements();
+	earthTextureMemory_ = vk::raii::DeviceMemory(device_, vk::MemoryAllocateInfo{
+		.allocationSize = imageRequirements.size,
+		.memoryTypeIndex = findMemoryType(imageRequirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal)
+	});
+	earthTexture_.bindMemory(*earthTextureMemory_, 0);
+
+	// Transition to copy layout, upload once, then leave the image ready for fragment sampling.
+	commandBuffer_.reset();
+	commandBuffer_.begin(vk::CommandBufferBeginInfo{
+		.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit
+	});
+	const vk::ImageMemoryBarrier toTransfer{
+		.dstAccessMask = vk::AccessFlagBits::eTransferWrite,
+		.oldLayout = vk::ImageLayout::eUndefined,
+		.newLayout = vk::ImageLayout::eTransferDstOptimal,
+		.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.image = *earthTexture_,
+		.subresourceRange = { vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1 }
+	};
+	commandBuffer_.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe,
+		vk::PipelineStageFlagBits::eTransfer, {}, {}, {}, toTransfer);
+	const vk::BufferImageCopy copyRegion{
+		.imageSubresource = { vk::ImageAspectFlagBits::eColor, 0, 0, 1 },
+		.imageExtent = { width, height, 1 }
+	};
+	commandBuffer_.copyBufferToImage(*stagingBuffer, *earthTexture_,
+		vk::ImageLayout::eTransferDstOptimal, copyRegion);
+	const vk::ImageMemoryBarrier toShaderRead{
+		.srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+		.dstAccessMask = vk::AccessFlagBits::eShaderRead,
+		.oldLayout = vk::ImageLayout::eTransferDstOptimal,
+		.newLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+		.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.image = *earthTexture_,
+		.subresourceRange = { vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1 }
+	};
+	commandBuffer_.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eFragmentShader, {}, {}, {}, toShaderRead);
+	commandBuffer_.end();
+	const vk::CommandBuffer uploadCommandBuffer = *commandBuffer_;
+	queue_.submit(vk::SubmitInfo{
+		.commandBufferCount = 1,
+		.pCommandBuffers = &uploadCommandBuffer
+	}, nullptr);
+	queue_.waitIdle();
+	// The upload is complete, so the temporary staging resources are no longer needed.
+	stagingBuffer = nullptr;
+	stagingMemory = nullptr;
+
+	// The view and sampler are the shader-facing handles for the uploaded image.
+	earthTextureView_ = vk::raii::ImageView(device_, vk::ImageViewCreateInfo{
+		.image = *earthTexture_,
+		.viewType = vk::ImageViewType::e2D,
+		.format = vk::Format::eR8G8B8A8Srgb,
+		.subresourceRange = { vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1 }
+	});
+	earthTextureSampler_ = vk::raii::Sampler(device_, vk::SamplerCreateInfo{
+		.magFilter = vk::Filter::eLinear,
+		.minFilter = vk::Filter::eLinear,
+		.mipmapMode = vk::SamplerMipmapMode::eNearest,
+		.addressModeU = vk::SamplerAddressMode::eRepeat,
+		.addressModeV = vk::SamplerAddressMode::eClampToEdge,
+		.addressModeW = vk::SamplerAddressMode::eClampToEdge,
+		.maxLod = 0.0f
+	});
+
+	// Bind one combined image/sampler descriptor at set 0, binding 0 in plane.frag.
+	const vk::DescriptorSetLayoutBinding textureBinding{
+		.binding = 0,
+		.descriptorType = vk::DescriptorType::eCombinedImageSampler,
+		.descriptorCount = 1,
+		.stageFlags = vk::ShaderStageFlagBits::eFragment
+	};
+	textureSetLayout_ = vk::raii::DescriptorSetLayout(device_, vk::DescriptorSetLayoutCreateInfo{
+		.bindingCount = 1,
+		.pBindings = &textureBinding
+	});
+	const vk::DescriptorPoolSize poolSize{
+		.type = vk::DescriptorType::eCombinedImageSampler,
+		.descriptorCount = 1
+	};
+	textureDescriptorPool_ = vk::raii::DescriptorPool(device_, vk::DescriptorPoolCreateInfo{
+		.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
+		.maxSets = 1,
+		.poolSizeCount = 1,
+		.pPoolSizes = &poolSize
+	});
+	const vk::DescriptorSetLayout descriptorLayout = *textureSetLayout_;
+	auto descriptorSets = device_.allocateDescriptorSets(vk::DescriptorSetAllocateInfo{
+		.descriptorPool = *textureDescriptorPool_,
+		.descriptorSetCount = 1,
+		.pSetLayouts = &descriptorLayout
+	});
+	textureDescriptorSet_ = std::move(descriptorSets.front());
+	const vk::DescriptorImageInfo imageDescriptor{
+		.sampler = *earthTextureSampler_,
+		.imageView = *earthTextureView_,
+		.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
+	};
+	const vk::WriteDescriptorSet textureWrite{
+		.dstSet = *textureDescriptorSet_,
+		.dstBinding = 0,
+		.descriptorCount = 1,
+		.descriptorType = vk::DescriptorType::eCombinedImageSampler,
+		.pImageInfo = &imageDescriptor
+	};
+	device_.updateDescriptorSets(textureWrite, {});
+}
+
+/* ----------Graphics Pipeline ----------- */
+
+void Renderer::CreateGraphicsPipeline() {
+	// Load the build-generated SPIR-V modules; the plane geometry comes from the
+	//	vertex shader, so this pipeline has no vertex-buffer input.
+	auto readShader = [](const std::filesystem::path& path) {
+		std::ifstream file(path, std::ios::binary | std::ios::ate); // go to end of file
+		if (!file) {
+			throw std::runtime_error("Could not open shader: " + path.string());
+		}
+
+		const auto end = file.tellg();
+		if (end < 0 || end % static_cast<std::streamoff>(sizeof(uint32_t)) != 0) {
+			throw std::runtime_error("Invalid SPIR-V shader size: " + path.string());
+		}
+
+		std::vector<uint32_t> code(static_cast<size_t>(end) / sizeof(uint32_t));
+		file.seekg(0);
+		file.read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(end));
+		if (!file) {
+			throw std::runtime_error("Could not read shader: " + path.string());
+		}
+
+		return code;
+	};
+
+	const std::filesystem::path shaderDirectory(FLUID_SHADER_DIR); // from CMAKE
+	const auto vertexCode = readShader(shaderDirectory / "plane.vert.spv");
+	const auto fragmentCode = readShader(shaderDirectory / "plane.frag.spv");
+	vk::raii::ShaderModule vertexShader(device_, vk::ShaderModuleCreateInfo{
+		.codeSize = vertexCode.size() * sizeof(uint32_t),
+		.pCode = vertexCode.data()
+	});
+	vk::raii::ShaderModule fragmentShader(device_, vk::ShaderModuleCreateInfo{
+		.codeSize = fragmentCode.size() * sizeof(uint32_t),
+		.pCode = fragmentCode.data()
+	});
+
+	const std::array shaderStages{
+		vk::PipelineShaderStageCreateInfo{
+			.stage = vk::ShaderStageFlagBits::eVertex,
+			.module = *vertexShader,
+			.pName = "main"
+		},
+		vk::PipelineShaderStageCreateInfo{
+			.stage = vk::ShaderStageFlagBits::eFragment,
+			.module = *fragmentShader,
+			.pName = "main"
+		}
+	};
+	const vk::PipelineVertexInputStateCreateInfo vertexInputInfo{};
+	const vk::PipelineInputAssemblyStateCreateInfo inputAssembly{
+		.topology = vk::PrimitiveTopology::eTriangleList
+	};
+	const vk::PipelineViewportStateCreateInfo viewportState{
+		.viewportCount = 1,
+		.scissorCount = 1
+	};
+	const vk::PipelineRasterizationStateCreateInfo rasterizationState{
+		.polygonMode = vk::PolygonMode::eFill,
+		.cullMode = vk::CullModeFlagBits::eNone,
+		.frontFace = vk::FrontFace::eCounterClockwise,
+		.lineWidth = 1.0f
+	};
+	const vk::PipelineMultisampleStateCreateInfo multisampleState{
+		.rasterizationSamples = vk::SampleCountFlagBits::e1
+	};
+	const vk::PipelineColorBlendAttachmentState colorBlendAttachment{
+		.blendEnable = VK_FALSE,
+		.colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+			vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA
+	};
+	const vk::PipelineColorBlendStateCreateInfo colorBlendState{
+		.logicOp = vk::LogicOp::eCopy,
+		.attachmentCount = 1,
+		.pAttachments = &colorBlendAttachment
+	};
+	// Set viewport/scissor per frame so the pipeline can use the current extent.
+	const std::array dynamicStates{
+		vk::DynamicState::eViewport,
+		vk::DynamicState::eScissor
+	};
+	const vk::PipelineDynamicStateCreateInfo dynamicState{
+		.dynamicStateCount = static_cast<uint32_t>(dynamicStates.size()),
+		.pDynamicStates = dynamicStates.data()
+	};
+	const vk::PushConstantRange cameraRange{
+		.stageFlags = vk::ShaderStageFlagBits::eVertex,
+		.offset = 0,
+		.size = sizeof(CameraPushConstants)
+	};
+	// Pass the fixed camera's view-projection transform to the vertex shader.
+	const vk::DescriptorSetLayout descriptorLayout = *textureSetLayout_;
+	pipelineLayout_ = vk::raii::PipelineLayout(device_, vk::PipelineLayoutCreateInfo{
+		.setLayoutCount = 1,
+		.pSetLayouts = &descriptorLayout,
+		.pushConstantRangeCount = 1,
+		.pPushConstantRanges = &cameraRange
+	});
+
+	vk::PipelineRenderingCreateInfo renderingInfo{
+		.colorAttachmentCount = 1,
+		.pColorAttachmentFormats = &swapChainSurfaceFormat_.format
+	};
+	// Dynamic rendering supplies the swapchain format directly instead of using
+	//	a render pass object.
+	const vk::GraphicsPipelineCreateInfo pipelineInfo{
+		.pNext = &renderingInfo,
+		.stageCount = static_cast<uint32_t>(shaderStages.size()),
+		.pStages = shaderStages.data(),
+		.pVertexInputState = &vertexInputInfo,
+		.pInputAssemblyState = &inputAssembly,
+		.pViewportState = &viewportState,
+		.pRasterizationState = &rasterizationState,
+		.pMultisampleState = &multisampleState,
+		.pColorBlendState = &colorBlendState,
+		.pDynamicState = &dynamicState,
+		.layout = *pipelineLayout_,
+		.basePipelineIndex = -1
+	};
+	graphicsPipeline_ = vk::raii::Pipeline(device_, nullptr, pipelineInfo);
+}
+
+void Renderer::CreateCommandResources() {
+	// One resettable command buffer is reused because this renderer currently
+	// waits for the queue to become idle at the end of each frame.
+	commandPool_ = vk::raii::CommandPool(device_, vk::CommandPoolCreateInfo{
+		.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer,
+		.queueFamilyIndex = queueFamilyIndex_
+	});
+	auto commandBuffers = device_.allocateCommandBuffers(vk::CommandBufferAllocateInfo{
+		.commandPool = *commandPool_,
+		.level = vk::CommandBufferLevel::ePrimary,
+		.commandBufferCount = 1
+	});
+	commandBuffer_ = std::move(commandBuffers.front());
+
+	// Signal image acquisition and rendering completion for the submit/present
+	// sequence in RenderFrame.
+	imageAvailable_ = vk::raii::Semaphore(device_, vk::SemaphoreCreateInfo{});
+	renderFinished_ = vk::raii::Semaphore(device_, vk::SemaphoreCreateInfo{});
+}
+
+void Renderer::RenderFrame() {
+	// A minimized window has no drawable extent; retry swapchain creation once
+	// SDL reports usable pixel dimensions again.
+	if (swapChainExtent_.width == 0 || swapChainExtent_.height == 0) {
+		int width = 0;
+		int height = 0;
+		SDL_GetWindowSizeInPixels(window_, &width, &height);
+		if (width <= 0 || height <= 0) {
+			return;
+		}
+		RecreateSwapChain();
+		if (swapChainExtent_.width == 0 || swapChainExtent_.height == 0) {
+			return;
+		}
+	}
+
+	uint32_t imageIndex = 0;
+	bool recreateAfterPresent = false;
+	try {
+		// Acquisition can invalidate the swapchain after a resize or surface change.
+		const auto [result, acquiredImageIndex] = swapChain_.acquireNextImage(
+			std::numeric_limits<uint64_t>::max(), *imageAvailable_, nullptr);
+		imageIndex = acquiredImageIndex;
+		recreateAfterPresent = result == vk::Result::eSuboptimalKHR;
+	}
+	catch (const vk::OutOfDateKHRError&) {
+		RecreateSwapChain();
+		return;
+	}
+
+	commandBuffer_.reset();
+	commandBuffer_.begin(vk::CommandBufferBeginInfo{
+		.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit
+	});
+
+	// Discard the previous frame's contents because the render pass clears the
+	// entire image before drawing.
+	const vk::ImageMemoryBarrier toColorAttachment{
+		.srcAccessMask = {},
+		.dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
+		.oldLayout = vk::ImageLayout::eUndefined,
+		.newLayout = vk::ImageLayout::eColorAttachmentOptimal,
+		.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.image = swapChainImages_[imageIndex],
+		.subresourceRange = { vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1 }
+	};
+	commandBuffer_.pipelineBarrier(
+		vk::PipelineStageFlagBits::eTopOfPipe,
+		vk::PipelineStageFlagBits::eColorAttachmentOutput,
+		{}, {}, {}, toColorAttachment);
+
+	const vk::ClearColorValue clearColor{
+		.float32 = std::array<float, 4>{ 0.035f, 0.045f, 0.065f, 1.0f }
+	};
+	const vk::RenderingAttachmentInfo colorAttachment{
+		.imageView = *swapChainImageViews_[imageIndex],
+		.imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+		.loadOp = vk::AttachmentLoadOp::eClear,
+		.storeOp = vk::AttachmentStoreOp::eStore,
+		.clearValue = clearColor
+	};
+	const vk::RenderingInfo renderingInfo{
+		.renderArea = { { 0, 0 }, swapChainExtent_ },
+		.layerCount = 1,
+		.colorAttachmentCount = 1,
+		.pColorAttachments = &colorAttachment
+	};
+	// Clear the target and draw the shader-generated plane in one dynamic
+	// rendering pass.
+	commandBuffer_.beginRendering(renderingInfo);
+
+	const vk::Viewport viewport{
+		.x = 0.0f,
+		.y = 0.0f,
+		.width = static_cast<float>(swapChainExtent_.width),
+		.height = static_cast<float>(swapChainExtent_.height),
+		.minDepth = 0.0f,
+		.maxDepth = 1.0f
+	};
+	const vk::Rect2D scissor{ { 0, 0 }, swapChainExtent_ };
+	const float aspectRatio = static_cast<float>(swapChainExtent_.width) /
+		static_cast<float>(swapChainExtent_.height);
+	auto projection = glm::perspectiveRH_ZO(glm::radians(45.0f), aspectRatio, 0.1f, 1000.0f);
+	projection[1][1] *= -1.0f;
+	const auto view = glm::lookAt(
+		glm::vec3(-30.0f, 60.0f, -35.0f),
+		glm::vec3(-30.0f, 0.0f, -40.0f),
+		glm::vec3(0.0f, 1.0f, 0.0f));
+	const auto viewProjection = projection * view;
+	const CameraPushConstants camera{ viewProjection, planeHalfDepth_ };
+	commandBuffer_.bindPipeline(vk::PipelineBindPoint::eGraphics, *graphicsPipeline_);
+	commandBuffer_.setViewport(0, viewport);
+	commandBuffer_.setScissor(0, scissor);
+	const std::array descriptorSets{ *textureDescriptorSet_ };
+	commandBuffer_.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout_,
+		0, descriptorSets, {});
+	commandBuffer_.pushConstants(*pipelineLayout_, vk::ShaderStageFlagBits::eVertex,
+		0, sizeof(camera), &camera);
+	commandBuffer_.draw(6, 1, 0, 0);
+	commandBuffer_.endRendering();
+
+	const vk::ImageMemoryBarrier toPresent{
+		.srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
+		.dstAccessMask = {},
+		.oldLayout = vk::ImageLayout::eColorAttachmentOptimal,
+		.newLayout = vk::ImageLayout::ePresentSrcKHR,
+		.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.image = swapChainImages_[imageIndex],
+		.subresourceRange = { vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1 }
+	};
+	// Make color writes available to the presentation engine.
+	commandBuffer_.pipelineBarrier(
+		vk::PipelineStageFlagBits::eColorAttachmentOutput,
+		vk::PipelineStageFlagBits::eBottomOfPipe,
+		{}, {}, {}, toPresent);
+	commandBuffer_.end();
+
+	const vk::Semaphore imageAvailable = *imageAvailable_;
+	const vk::Semaphore renderFinished = *renderFinished_;
+	const vk::PipelineStageFlags waitStage = vk::PipelineStageFlagBits::eColorAttachmentOutput;
+	const vk::CommandBuffer commandBuffer = *commandBuffer_;
+	const vk::SubmitInfo submitInfo{
+		.waitSemaphoreCount = 1,
+		.pWaitSemaphores = &imageAvailable,
+		.pWaitDstStageMask = &waitStage,
+		.commandBufferCount = 1,
+		.pCommandBuffers = &commandBuffer,
+		.signalSemaphoreCount = 1,
+		.pSignalSemaphores = &renderFinished
+	};
+	queue_.submit(submitInfo, nullptr);
+
+	// Presentation waits until the submitted rendering has signaled completion.
+	const vk::SwapchainKHR swapChain = *swapChain_;
+	const vk::PresentInfoKHR presentInfo{
+		.waitSemaphoreCount = 1,
+		.pWaitSemaphores = &renderFinished,
+		.swapchainCount = 1,
+		.pSwapchains = &swapChain,
+		.pImageIndices = &imageIndex
+	};
+	try {
+		const auto result = queue_.presentKHR(presentInfo);
+		recreateAfterPresent = recreateAfterPresent || result == vk::Result::eSuboptimalKHR;
+	}
+	catch (const vk::OutOfDateKHRError&) {
+		recreateAfterPresent = true;
+	}
+
+	// This simple single-buffer path can now safely reuse its command buffer and
+	// binary semaphores on the next frame.
+	queue_.waitIdle();
+	if (recreateAfterPresent) {
+		RecreateSwapChain();
+	}
+}
+
+void Renderer::RecreateSwapChain() {
+	// A zero-sized window cannot produce a replacement swapchain yet; defer
+	// recreation until RenderFrame sees a drawable extent.
+	int width = 0;
+	int height = 0;
+	SDL_GetWindowSizeInPixels(window_, &width, &height);
+	if (width <= 0 || height <= 0) {
+		swapChainExtent_ = {};
+		return;
+	}
+
+	// Ensure no pending work still references the old swapchain or its views.
+	device_.waitIdle();
+	swapChainImageViews_.clear();
+	swapChainImages_.clear();
+	CreateSwapChain();
+	CreateImageViews();
+	CreateGraphicsPipeline();
 }
 
 VKAPI_ATTR vk::Bool32 VKAPI_CALL Renderer::debugCallback(vk::DebugUtilsMessageSeverityFlagBitsEXT severity, vk::DebugUtilsMessageTypeFlagsEXT type,

@@ -4,6 +4,7 @@ set(CMAKE_CXX_STANDARD 20)
 
 # Add all external packages
 find_package(Vulkan REQUIRED)
+find_program(GLSLC_EXECUTABLE NAMES glslc HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED)
 find_package(SDL3 CONFIG REQUIRED)
 find_package(glm CONFIG REQUIRED)
 find_package(Eigen3 CONFIG REQUIRED)
@@ -19,7 +20,7 @@ add_library(imgui STATIC
 	${IMGUI_DIR}/imgui_tables.cpp
 	${IMGUI_DIR}/imgui_widgets.cpp
 	${IMGUI_DIR}/backends/imgui_impl_vulkan.cpp
-	${IMGUI_DIR}/backends/imgui_impl_sdl3.cpp)
+	${IMGUI_DIR}/backends/imgui_impl_sdl3.cpp "src/SimulationData.cpp")
 
 target_include_directories(imgui PUBLIC
 	${IMGUI_DIR}
@@ -34,10 +35,28 @@ target_link_libraries(imgui PUBLIC
 # Main FluidSolver Project
 add_executable(FluidSolver
 	"src/Solver.cpp"
+	"src/SolverThread.cpp"
 	"src/main.cpp"
 	"src/Application.cpp"
 	"src/RenderThread.cpp"
-	"src/Renderer.cpp")
+	"src/Renderer.cpp"
+	"src/SimulationData.cpp")
+
+set(PLANE_SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
+set(PLANE_SHADER_OUTPUTS
+	"${PLANE_SHADER_OUTPUT_DIR}/plane.vert.spv"
+	"${PLANE_SHADER_OUTPUT_DIR}/plane.frag.spv")
+add_custom_command(
+	OUTPUT ${PLANE_SHADER_OUTPUTS}
+	COMMAND ${CMAKE_COMMAND} -E make_directory "${PLANE_SHADER_OUTPUT_DIR}"
+	COMMAND "${GLSLC_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/plane.vert" -o "${PLANE_SHADER_OUTPUT_DIR}/plane.vert.spv"
+	COMMAND "${GLSLC_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/plane.frag" -o "${PLANE_SHADER_OUTPUT_DIR}/plane.frag.spv"
+	DEPENDS
+		"${CMAKE_CURRENT_SOURCE_DIR}/shaders/plane.vert"
+		"${CMAKE_CURRENT_SOURCE_DIR}/shaders/plane.frag"
+	VERBATIM)
+add_custom_target(FluidSolverShaders DEPENDS ${PLANE_SHADER_OUTPUTS})
+add_dependencies(FluidSolver FluidSolverShaders)
 
 target_include_directories(FluidSolver PRIVATE
 	${CMAKE_SOURCE_DIR}/include
@@ -45,6 +64,8 @@ target_include_directories(FluidSolver PRIVATE
 
 target_compile_definitions(FluidSolver PRIVATE
     VULKAN_HPP_NO_CONSTRUCTORS
+	FLUID_SHADER_DIR="${PLANE_SHADER_OUTPUT_DIR}"
+	FLUID_EARTH_BMP="${CMAKE_CURRENT_SOURCE_DIR}/external/earth.bmp"
 )
 
 target_link_libraries(FluidSolver PRIVATE

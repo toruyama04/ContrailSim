@@ -11,6 +11,7 @@ public:
 
 	void Initialise(SDL_Window* window);
 	void RenderLoop();
+	void Cleanup();
 
 
 private:

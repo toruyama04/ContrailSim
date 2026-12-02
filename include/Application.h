@@ -14,8 +14,6 @@ namespace FluidApplication {
 class Application {
 public:
 
-	Application();
-
 	void Run();
 
 private:

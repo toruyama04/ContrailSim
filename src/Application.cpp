@@ -6,14 +6,15 @@
 
 namespace FluidApplication {
 
-
-Application::Application() {
-	// set number of threads in openmp
-}
-
 void Application::Run() {
-	Setup();
-	MainLoop();
+	try {
+		Setup();
+		MainLoop();
+	}
+	catch (...) {
+		Cleanup();
+		throw;
+	}
 	Cleanup();
 }
 
@@ -33,13 +34,14 @@ void Application::Setup() {
 		throw std::runtime_error(std::string("SDL_Vulkan_LoadLibrary Error: ") + SDL_GetError());
 	}
 
-	this->window_ = SDL_CreateWindow("FluidSolver", FluidConstants::WINDOW_WIDTH, 
-									 FluidConstants::WINDOW_HEIGHT, SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN);
+	this->window_ = SDL_CreateWindow("FluidSolver", FluidConstants::WINDOW_WIDTH, FluidConstants::WINDOW_HEIGHT, SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN);
 	if (this->window_ == NULL) {
 		throw std::runtime_error(std::string("SDL_CreateWindow Error: ") + SDL_GetError());
 	}
 
-
+	// Initialise threads and pass in the 
+	renderthread_.Initialise(window_);
+	solverthread_.Start();
 }
 
 void Application::MainLoop() {
@@ -48,16 +50,22 @@ void Application::MainLoop() {
 	while (!quit) {
 		SDL_Event event;
 		while (SDL_PollEvent(&event)) {
-			if (event.type == SDL_EVENT_QUIT) {
+			if (event.type == SDL_EVENT_QUIT) { // quitting?
 				quit = true;
 			}
 			//TODO: window resizing
 		}
+		renderthread_.RenderLoop();
 	}
 }
 
 void Application::Cleanup() {
-	SDL_DestroyWindow(window_);
+	solverthread_.Stop();
+	renderthread_.Cleanup();
+	if (window_ != nullptr) {
+		SDL_DestroyWindow(window_);
+		window_ = nullptr;
+	}
 	SDL_Quit();
 }
 

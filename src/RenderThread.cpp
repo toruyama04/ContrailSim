@@ -10,8 +10,11 @@ void RenderThread::Initialise(SDL_Window* window) {
 }
 
 void RenderThread::RenderLoop() {
-
+	renderer_.RenderFrame();
 }
 
+void RenderThread::Cleanup() {
+	renderer_.Cleanup();
+}
 
 } // namespace RenderThread
