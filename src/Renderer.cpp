@@ -950,6 +950,8 @@ void Renderer::RenderFrame(const std::vector<FluidSolver::ParticlePosition>& par
 	ImGui::Text("Temperature: %.2f K", params.cruiseT);
 	ImGui::Text("Pressure: %.0f Pa", params.cruiseP);
 	ImGui::Text("RH (ice): %.1f%%", params.rh_i);
+	ImGui::Separator();
+	ImGui::Text("T_SAC: %.1f%%", params.t_SAC);
 	ImGui::End();
 	ImGui::Render();
 
