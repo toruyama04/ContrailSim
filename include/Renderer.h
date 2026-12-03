@@ -32,6 +32,7 @@ private:
 	void CreateGraphicsPipeline();
 	void CreateParticlePipeline();
 	void CreateCommandResources();
+	void InitialiseImGuiVulkan();
 	std::size_t UpdateParticleBuffer(const std::vector<FluidSolver::ParticlePosition>& particleSnapshot);
 	void RecreateSwapChain();
 
@@ -61,6 +62,7 @@ private:
 	std::vector<vk::raii::ImageView> swapChainImageViews_;
 	uint32_t queueFamilyIndex_ = 0;
 	bool deviceInitialized_ = false;
+	bool imguiContextCreated_ = false;
 
 	vk::raii::DescriptorSetLayout textureSetLayout_ = nullptr;
 	vk::raii::PipelineLayout pipelineLayout_ = nullptr;

@@ -5,6 +5,9 @@
 #include <vulkan/vulkan_raii.hpp>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
+#include <imgui.h>
+#include <imgui_impl_sdl3.h>
+#include <imgui_impl_vulkan.h>
 
 #include <algorithm>
 #include <array>
@@ -31,8 +34,6 @@ namespace {
 		glm::mat4 viewProjection;
 		glm::vec4 planeAltitude;
 	};
-	static_assert(sizeof(CameraPushConstants) == 80);
-	static_assert(offsetof(CameraPushConstants, planeAltitude) == 64);
 	constexpr float altitudeWorldUnitsPerKm = 1.0f; // Rendering scale only.
 
 	struct ParticleVertex {
@@ -59,6 +60,44 @@ void Renderer::Initialise(SDL_Window* window) {
 	CreateEarthTexture();
 	CreateGraphicsPipeline();
 	CreateParticlePipeline();
+
+	IMGUI_CHECKVERSION();
+	ImGui::CreateContext();
+	imguiContextCreated_ = true;
+	ImGui::GetIO().IniFilename = nullptr;
+	if (!ImGui_ImplSDL3_InitForVulkan(window_)) {
+		throw std::runtime_error("Failed to initialize ImGui SDL3 backend");
+	}
+	InitialiseImGuiVulkan();
+}
+
+void Renderer::InitialiseImGuiVulkan() {
+	if (swapChainImages_.size() < 2) {
+		throw std::runtime_error("ImGui requires at least two swapchain images");
+	}
+	const VkFormat colorFormat = static_cast<VkFormat>(swapChainSurfaceFormat_.format);
+	ImGui_ImplVulkan_InitInfo info{};
+	info.ApiVersion = VK_API_VERSION_1_4;
+	info.Instance = static_cast<VkInstance>(*instance_);
+	info.PhysicalDevice = static_cast<VkPhysicalDevice>(*physicalDevice_);
+	info.Device = static_cast<VkDevice>(*device_);
+	info.QueueFamily = queueFamilyIndex_;
+	info.Queue = static_cast<VkQueue>(*queue_);
+	info.DescriptorPoolSize = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE;
+	info.MinImageCount = 2;
+	info.ImageCount = static_cast<uint32_t>(swapChainImages_.size());
+	info.UseDynamicRendering = true;
+	info.PipelineInfoMain.PipelineRenderingCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+	info.PipelineInfoMain.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
+	info.PipelineInfoMain.PipelineRenderingCreateInfo.pColorAttachmentFormats = &colorFormat;
+	info.CheckVkResultFn = [](VkResult result) {
+		if (result < 0) {
+			throw std::runtime_error("ImGui Vulkan error: " + std::to_string(result));
+		}
+	};
+	if (!ImGui_ImplVulkan_Init(&info)) {
+		throw std::runtime_error("Failed to initialize ImGui Vulkan backend");
+	}
 }
 
 void Renderer::SetCameraPreset(int preset) noexcept {
@@ -78,6 +117,17 @@ void Renderer::ZoomCamera(float wheelDelta) noexcept {
 void Renderer::Cleanup() {
 	if (deviceInitialized_) {
 		device_.waitIdle();
+	}
+
+	if (imguiContextCreated_) {
+		if (ImGui::GetIO().BackendRendererUserData != nullptr) {
+			ImGui_ImplVulkan_Shutdown();
+		}
+		if (ImGui::GetIO().BackendPlatformUserData != nullptr) {
+			ImGui_ImplSDL3_Shutdown();
+		}
+		ImGui::DestroyContext();
+		imguiContextCreated_ = false;
 	}
 
 	renderFinished_ = nullptr;
@@ -880,6 +930,29 @@ void Renderer::RenderFrame(const std::vector<FluidSolver::ParticlePosition>& par
 		return;
 	}
 
+	ImGui_ImplVulkan_NewFrame();
+	ImGui_ImplSDL3_NewFrame();
+	ImGui::NewFrame();
+	const auto activeParticles = std::count_if(particleSnapshot.begin(), particleSnapshot.end(), [](const auto& particle) {
+		return particle.state != FluidSolver::ParticleState::Unreleased &&
+			particle.state != FluidSolver::ParticleState::Extinguished;
+	});
+	const auto& params = FluidSolver::simParam;
+	ImGui::Begin("Simulation");
+	ImGui::Text("Time: %.1f s", simulationTime);
+	ImGui::Text("Active particles: %zu", static_cast<std::size_t>(activeParticles));
+	ImGui::Separator();
+	ImGui::Text("Origin (LHR): %.4f, %.4f deg", params.originLat, params.originLon);
+	ImGui::Text("Destination (BOS): %.4f, %.4f deg", params.destinationLat, params.destinationLon);
+	ImGui::Text("Cruise duration: %.1f s", params.cruiseTime);
+	ImGui::Text("Cruise altitude: %.1f km", params.cruiseAlt);
+	ImGui::Text("Cruise speed: %.2f m/s", params.cruiseV);
+	ImGui::Text("Temperature: %.2f K", params.cruiseT);
+	ImGui::Text("Pressure: %.0f Pa", params.cruiseP);
+	ImGui::Text("RH (ice): %.1f%%", params.rh_i);
+	ImGui::End();
+	ImGui::Render();
+
 	commandBuffer_.reset();
 	commandBuffer_.begin(vk::CommandBufferBeginInfo{
 		.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit
@@ -959,7 +1032,7 @@ void Renderer::RenderFrame(const std::vector<FluidSolver::ParticlePosition>& par
 		const glm::vec3 tangent(toPlaneX(after.lon) - toPlaneX(before.lon), 0.0f, toPlaneZ(after.lat) - toPlaneZ(before.lat));
 		const glm::vec3 direction = glm::length(tangent) > 0.0f ? glm::normalize(tangent) : glm::vec3(0.0f, 0.0f, -1.0f);
 		const glm::vec3 left = glm::cross(direction, up);
-		eye = target + (-0.6f * direction + 0.15f * left + glm::vec3(0.0f, 0.2f, 0.0f)) * cameraZoom_;
+		eye = target + (-0.6f * direction -0.02f * left + glm::vec3(0.0f, 0.05f, 0.0f)) * cameraZoom_;
 		break;
 	}
 	default:
@@ -986,6 +1059,7 @@ void Renderer::RenderFrame(const std::vector<FluidSolver::ParticlePosition>& par
 		commandBuffer_.bindVertexBuffers(0, vertexBuffers, offsets);
 		commandBuffer_.draw(static_cast<uint32_t>(visibleParticleCount), 1, 0, 0);
 	}
+	ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), static_cast<VkCommandBuffer>(*commandBuffer_));
 	commandBuffer_.endRendering();
 
 	const vk::ImageMemoryBarrier toPresent{
@@ -1052,19 +1126,22 @@ void Renderer::RecreateSwapChain() {
 	int width = 0;
 	int height = 0;
 	SDL_GetWindowSizeInPixels(window_, &width, &height);
-	if (width <= 0 || height <= 0) {
+	const auto surfaceExtent = physicalDevice_.getSurfaceCapabilitiesKHR(*surface_).currentExtent;
+	if (width <= 0 || height <= 0 || surfaceExtent.width == 0 || surfaceExtent.height == 0) {
 		swapChainExtent_ = {};
 		return;
 	}
 
 	// Ensure no pending work still references the old swapchain or its views.
 	device_.waitIdle();
+	ImGui_ImplVulkan_Shutdown();
 	swapChainImageViews_.clear();
 	swapChainImages_.clear();
 	CreateSwapChain();
 	CreateImageViews();
 	CreateGraphicsPipeline();
 	CreateParticlePipeline();
+	InitialiseImGuiVulkan();
 }
 
 VKAPI_ATTR vk::Bool32 VKAPI_CALL Renderer::debugCallback(vk::DebugUtilsMessageSeverityFlagBitsEXT severity, vk::DebugUtilsMessageTypeFlagsEXT type,

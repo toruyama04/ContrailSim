@@ -3,6 +3,8 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
+#include <imgui.h>
+#include <imgui_impl_sdl3.h>
 
 namespace FluidApplication {
 
@@ -50,11 +52,12 @@ void Application::MainLoop() {
 	while (!quit) {
 		SDL_Event event;
 		while (SDL_PollEvent(&event)) {
+			ImGui_ImplSDL3_ProcessEvent(&event);
 			if (event.type == SDL_EVENT_QUIT) { // quitting?
 				quit = true;
 			}
 			else if (event.type == SDL_EVENT_KEY_DOWN) {
-				if (event.key.repeat) {
+				if (event.key.repeat || ImGui::GetIO().WantCaptureKeyboard) {
 					continue;
 				}
 				switch (event.key.key) {
@@ -72,7 +75,7 @@ void Application::MainLoop() {
 					break;
 				}
 			}
-			else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+			else if (event.type == SDL_EVENT_MOUSE_WHEEL && !ImGui::GetIO().WantCaptureMouse) {
 				renderer_.ZoomCamera(event.wheel.y);
 			}
 			//TODO: window resizing

@@ -54,7 +54,7 @@ struct SimulationParameters {
 };
 
 inline constexpr SimulationParameters simParam;
-inline constexpr std::size_t waypointNum = 10000;
+inline constexpr std::size_t waypointNum = 100000;
 
 // Holds the data to pass between the simulation and renderthread
 class FluidSimulationData {
