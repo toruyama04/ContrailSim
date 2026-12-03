@@ -5,7 +5,7 @@
 #include <vulkan/vulkan_raii.hpp>
 #include <SDL3/SDL.h>
 
-#include "RenderThread.h"
+#include "Renderer.h"
 #include "SolverThread.h"
 
 
@@ -23,7 +23,7 @@ private:
 
 	void Cleanup();
 
-	FluidRenderThread::RenderThread renderthread_;
+	FluidRenderer::Renderer renderer_;
 	FluidSolverThread::SolverThread solverthread_;
 	SDL_Window* window_ = nullptr;
 };

@@ -6,7 +6,9 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <filesystem>
@@ -27,9 +29,18 @@ namespace {
 
 	struct CameraPushConstants {
 		glm::mat4 viewProjection;
-		float planeHalfDepth;
+		glm::vec4 planeAltitude;
 	};
-	static_assert(offsetof(CameraPushConstants, planeHalfDepth) == sizeof(glm::mat4));
+	static_assert(sizeof(CameraPushConstants) == 80);
+	static_assert(offsetof(CameraPushConstants, planeAltitude) == 64);
+	constexpr float altitudeWorldUnitsPerKm = 1.0f; // Rendering scale only.
+
+	struct ParticleVertex {
+		float longitudeDegrees;
+		float latitudeDegrees;
+		float altitudeKm;
+		float deposited;
+	};
 }
 
 namespace FluidRenderer {
@@ -47,9 +58,21 @@ void Renderer::Initialise(SDL_Window* window) {
 	CreateCommandResources();
 	CreateEarthTexture();
 	CreateGraphicsPipeline();
+	CreateParticlePipeline();
+}
 
-	// create simulationdata with render-specific info
+void Renderer::SetCameraPreset(int preset) noexcept {
+	if (preset >= 1 && preset <= 2) {
+		cameraPreset_ = preset;
+	}
+}
 
+void Renderer::ZoomCamera(float wheelDelta) noexcept {
+	const float requestedZoom = cameraZoom_ * std::pow(0.9f, wheelDelta);
+	// Keep a representable eye-target separation and avoid overflow in camera matrix math.
+	constexpr float minZoom = 0.001f;
+	constexpr float maxZoom = 1000000.0f;
+	cameraZoom_ = std::clamp(requestedZoom, minZoom, maxZoom);
 }
 
 void Renderer::Cleanup() {
@@ -59,8 +82,16 @@ void Renderer::Cleanup() {
 
 	renderFinished_ = nullptr;
 	imageAvailable_ = nullptr;
+	if (mappedParticleBuffer_ != nullptr) {
+		particleBufferMemory_.unmapMemory();
+		mappedParticleBuffer_ = nullptr;
+	}
+	particleBuffer_ = nullptr;
+	particleBufferMemory_ = nullptr;
 	commandBuffer_ = nullptr;
 	commandPool_ = nullptr;
+	frameFence_ = nullptr;
+	particlePipeline_ = nullptr;
 	graphicsPipeline_ = nullptr;
 	pipelineLayout_ = nullptr;
 	textureDescriptorSet_ = nullptr;
@@ -334,19 +365,14 @@ void Renderer::CreateImageViews() {
 }
 
 void Renderer::CreateEarthTexture() {
-	// Keep SDL surfaces scoped to this upload and convert to the pixel layout
-	// expected by the Vulkan image.
+	// Keep SDL surfaces scoped to this upload and convert to the pixel layout expected by the Vulkan image.
 	using SurfacePtr = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>;
 	SurfacePtr source(SDL_LoadBMP(FLUID_EARTH_BMP), SDL_DestroySurface);
 	SurfacePtr rgba(SDL_ConvertSurface(source.get(), SDL_PIXELFORMAT_RGBA32), SDL_DestroySurface);
 
 	const auto width = static_cast<uint32_t>(rgba->w);
 	const auto height = static_cast<uint32_t>(rgba->h);
-	// reject images larger than the selected device can represent as a 2D image.
-	const auto maxImageDimension = physicalDevice_.getProperties().limits.maxImageDimension2D;
-	if (width > maxImageDimension || height > maxImageDimension) {
-		throw std::runtime_error("Earth BMP dimensions exceed this device's maxImageDimension2D");
-	}
+
 	const vk::DeviceSize imageSize = static_cast<vk::DeviceSize>(width) * height * 4;
 	planeHalfDepth_ = 100.0f * static_cast<float>(height) / static_cast<float>(width);
 
@@ -378,9 +404,7 @@ void Renderer::CreateEarthTexture() {
 	auto* mappedPixels = static_cast<std::byte*>(stagingMemory.mapMemory(0, imageSize));
 	const auto* sourcePixels = static_cast<const std::byte*>(rgba->pixels);
 	for (uint32_t row = 0; row < height; ++row) {
-		std::memcpy(mappedPixels + static_cast<size_t>(row) * width * 4,
-			sourcePixels + static_cast<size_t>(row) * rgba->pitch,
-			static_cast<size_t>(width) * 4);
+		std::memcpy(mappedPixels + static_cast<size_t>(row) * width * 4, sourcePixels + static_cast<size_t>(row) * rgba->pitch, static_cast<size_t>(width) * 4);
 	}
 	stagingMemory.unmapMemory();
 
@@ -418,14 +442,12 @@ void Renderer::CreateEarthTexture() {
 		.image = *earthTexture_,
 		.subresourceRange = { vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1 }
 	};
-	commandBuffer_.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe,
-		vk::PipelineStageFlagBits::eTransfer, {}, {}, {}, toTransfer);
+	commandBuffer_.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTransfer, {}, {}, {}, toTransfer);
 	const vk::BufferImageCopy copyRegion{
 		.imageSubresource = { vk::ImageAspectFlagBits::eColor, 0, 0, 1 },
 		.imageExtent = { width, height, 1 }
 	};
-	commandBuffer_.copyBufferToImage(*stagingBuffer, *earthTexture_,
-		vk::ImageLayout::eTransferDstOptimal, copyRegion);
+	commandBuffer_.copyBufferToImage(*stagingBuffer, *earthTexture_, vk::ImageLayout::eTransferDstOptimal, copyRegion);
 	const vk::ImageMemoryBarrier toShaderRead{
 		.srcAccessMask = vk::AccessFlagBits::eTransferWrite,
 		.dstAccessMask = vk::AccessFlagBits::eShaderRead,
@@ -577,8 +599,7 @@ void Renderer::CreateGraphicsPipeline() {
 	};
 	const vk::PipelineColorBlendAttachmentState colorBlendAttachment{
 		.blendEnable = VK_FALSE,
-		.colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
-			vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA
+		.colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA
 	};
 	const vk::PipelineColorBlendStateCreateInfo colorBlendState{
 		.logicOp = vk::LogicOp::eCopy,
@@ -631,9 +652,129 @@ void Renderer::CreateGraphicsPipeline() {
 	graphicsPipeline_ = vk::raii::Pipeline(device_, nullptr, pipelineInfo);
 }
 
+void Renderer::CreateParticlePipeline() {
+	auto readShader = [](const std::filesystem::path& path) {
+		std::ifstream file(path, std::ios::binary | std::ios::ate);
+		if (!file) {
+			throw std::runtime_error("Could not open shader: " + path.string());
+		}
+		const auto end = file.tellg();
+		if (end < 0 || end % static_cast<std::streamoff>(sizeof(uint32_t)) != 0) {
+			throw std::runtime_error("Invalid SPIR-V shader size: " + path.string());
+		}
+		std::vector<uint32_t> code(static_cast<size_t>(end) / sizeof(uint32_t));
+		file.seekg(0);
+		file.read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(end));
+		if (!file) {
+			throw std::runtime_error("Could not read shader: " + path.string());
+		}
+		return code;
+	};
+
+	const std::filesystem::path shaderDirectory(FLUID_SHADER_DIR);
+	const auto vertexCode = readShader(shaderDirectory / "particle.vert.spv");
+	const auto fragmentCode = readShader(shaderDirectory / "particle.frag.spv");
+	vk::raii::ShaderModule vertexShader(device_, vk::ShaderModuleCreateInfo{
+		.codeSize = vertexCode.size() * sizeof(uint32_t),
+		.pCode = vertexCode.data()
+	});
+	vk::raii::ShaderModule fragmentShader(device_, vk::ShaderModuleCreateInfo{
+		.codeSize = fragmentCode.size() * sizeof(uint32_t),
+		.pCode = fragmentCode.data()
+	});
+	const std::array shaderStages{
+		vk::PipelineShaderStageCreateInfo{
+			.stage = vk::ShaderStageFlagBits::eVertex,
+			.module = *vertexShader,
+			.pName = "main"
+		},
+		vk::PipelineShaderStageCreateInfo{
+			.stage = vk::ShaderStageFlagBits::eFragment,
+			.module = *fragmentShader,
+			.pName = "main"
+		}
+	};
+	const vk::VertexInputBindingDescription vertexBinding{
+		.binding = 0,
+		.stride = sizeof(ParticleVertex),
+		.inputRate = vk::VertexInputRate::eVertex
+	};
+	const std::array vertexAttributes{
+		vk::VertexInputAttributeDescription{
+			.location = 0,
+			.binding = 0,
+			.format = vk::Format::eR32G32B32Sfloat,
+			.offset = 0
+		},
+		vk::VertexInputAttributeDescription{
+			.location = 1,
+			.binding = 0,
+			.format = vk::Format::eR32Sfloat,
+			.offset = offsetof(ParticleVertex, deposited)
+		}
+	};
+	const vk::PipelineVertexInputStateCreateInfo vertexInputInfo{
+		.vertexBindingDescriptionCount = 1,
+		.pVertexBindingDescriptions = &vertexBinding,
+		.vertexAttributeDescriptionCount = static_cast<uint32_t>(vertexAttributes.size()),
+		.pVertexAttributeDescriptions = vertexAttributes.data()
+	};
+	const vk::PipelineInputAssemblyStateCreateInfo inputAssembly{
+		.topology = vk::PrimitiveTopology::ePointList
+	};
+	const vk::PipelineViewportStateCreateInfo viewportState{
+		.viewportCount = 1,
+		.scissorCount = 1
+	};
+	const vk::PipelineRasterizationStateCreateInfo rasterizationState{
+		.polygonMode = vk::PolygonMode::eFill,
+		.cullMode = vk::CullModeFlagBits::eNone,
+		.frontFace = vk::FrontFace::eCounterClockwise,
+		.lineWidth = 1.0f
+	};
+	const vk::PipelineMultisampleStateCreateInfo multisampleState{
+		.rasterizationSamples = vk::SampleCountFlagBits::e1
+	};
+	const vk::PipelineColorBlendAttachmentState colorBlendAttachment{
+		.blendEnable = VK_FALSE,
+		.colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA
+	};
+	const vk::PipelineColorBlendStateCreateInfo colorBlendState{
+		.logicOp = vk::LogicOp::eCopy,
+		.attachmentCount = 1,
+		.pAttachments = &colorBlendAttachment
+	};
+	const std::array dynamicStates{
+		vk::DynamicState::eViewport,
+		vk::DynamicState::eScissor
+	};
+	const vk::PipelineDynamicStateCreateInfo dynamicState{
+		.dynamicStateCount = static_cast<uint32_t>(dynamicStates.size()),
+		.pDynamicStates = dynamicStates.data()
+	};
+	vk::PipelineRenderingCreateInfo renderingInfo{
+		.colorAttachmentCount = 1,
+		.pColorAttachmentFormats = &swapChainSurfaceFormat_.format
+	};
+	const vk::GraphicsPipelineCreateInfo pipelineInfo{
+		.pNext = &renderingInfo,
+		.stageCount = static_cast<uint32_t>(shaderStages.size()),
+		.pStages = shaderStages.data(),
+		.pVertexInputState = &vertexInputInfo,
+		.pInputAssemblyState = &inputAssembly,
+		.pViewportState = &viewportState,
+		.pRasterizationState = &rasterizationState,
+		.pMultisampleState = &multisampleState,
+		.pColorBlendState = &colorBlendState,
+		.pDynamicState = &dynamicState,
+		.layout = *pipelineLayout_,
+		.basePipelineIndex = -1
+	};
+	particlePipeline_ = vk::raii::Pipeline(device_, nullptr, pipelineInfo);
+}
+
 void Renderer::CreateCommandResources() {
-	// One resettable command buffer is reused because this renderer currently
-	// waits for the queue to become idle at the end of each frame.
+	// One resettable command buffer is reused because this renderer currently waits for the queue to become idle at the end of each frame.
 	commandPool_ = vk::raii::CommandPool(device_, vk::CommandPoolCreateInfo{
 		.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer,
 		.queueFamilyIndex = queueFamilyIndex_
@@ -645,13 +786,71 @@ void Renderer::CreateCommandResources() {
 	});
 	commandBuffer_ = std::move(commandBuffers.front());
 
-	// Signal image acquisition and rendering completion for the submit/present
-	// sequence in RenderFrame.
+	// Signal image acquisition and rendering completion for the submit/present sequence in RenderFrame.
 	imageAvailable_ = vk::raii::Semaphore(device_, vk::SemaphoreCreateInfo{});
 	renderFinished_ = vk::raii::Semaphore(device_, vk::SemaphoreCreateInfo{});
+	frameFence_ = vk::raii::Fence(device_, vk::FenceCreateInfo{
+		.flags = vk::FenceCreateFlagBits::eSignaled
+	});
 }
 
-void Renderer::RenderFrame() {
+std::size_t Renderer::UpdateParticleBuffer(const std::vector<FluidSolver::ParticlePosition>& particleSnapshot) {
+	if (particleSnapshot.size() > particleBufferCapacity_) {
+		if (mappedParticleBuffer_ != nullptr) {
+			particleBufferMemory_.unmapMemory();
+		}
+		particleBuffer_ = nullptr;
+		particleBufferMemory_ = nullptr;
+		particleBufferCapacity_ = particleSnapshot.size();
+
+		const vk::DeviceSize bufferSize = particleBufferCapacity_ * sizeof(ParticleVertex);
+		particleBuffer_ = vk::raii::Buffer(device_, vk::BufferCreateInfo{
+			.size = bufferSize,
+			.usage = vk::BufferUsageFlagBits::eVertexBuffer,
+			.sharingMode = vk::SharingMode::eExclusive
+		});
+		const auto requirements = particleBuffer_.getMemoryRequirements();
+		const auto memoryProperties = physicalDevice_.getMemoryProperties();
+		uint32_t memoryTypeIndex = 0;
+		for (; memoryTypeIndex < memoryProperties.memoryTypeCount; ++memoryTypeIndex) {
+			if ((requirements.memoryTypeBits & (1u << memoryTypeIndex)) && (memoryProperties.memoryTypes[memoryTypeIndex].propertyFlags &
+				(vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)) ==
+				(vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)) {
+				break;
+			}
+		}
+		if (memoryTypeIndex == memoryProperties.memoryTypeCount) {
+			throw std::runtime_error("No host-visible coherent memory type for particle buffer");
+		}
+		particleBufferMemory_ = vk::raii::DeviceMemory(device_, vk::MemoryAllocateInfo{
+			.allocationSize = requirements.size,
+			.memoryTypeIndex = memoryTypeIndex
+		});
+		particleBuffer_.bindMemory(*particleBufferMemory_, 0);
+		mappedParticleBuffer_ = particleBufferMemory_.mapMemory(0, bufferSize);
+	}
+
+	auto* vertices = static_cast<ParticleVertex*>(mappedParticleBuffer_);
+	std::size_t visibleCount = 0;
+	for (const auto& particle : particleSnapshot) {
+		if (particle.state == FluidSolver::ParticleState::Unreleased) {
+			continue;
+		}
+		vertices[visibleCount++] = {
+			static_cast<float>(particle.longitudeDegrees),
+			static_cast<float>(particle.latitudeDegrees),
+			static_cast<float>(particle.altitudeKm),
+			particle.state == FluidSolver::ParticleState::MaturePlume ? 1.0f : 0.0f
+		};
+	}
+	return visibleCount;
+}
+
+void Renderer::RenderFrame(const std::vector<FluidSolver::ParticlePosition>& particleSnapshot, double simulationTime) {
+	// This single in-flight frame fence also makes the mapped vertex buffer safe to update.
+	(void)device_.waitForFences(*frameFence_, true, std::numeric_limits<uint64_t>::max());
+	const std::size_t visibleParticleCount = UpdateParticleBuffer(particleSnapshot);
+
 	// A minimized window has no drawable extent; retry swapchain creation once
 	// SDL reports usable pixel dimensions again.
 	if (swapChainExtent_.width == 0 || swapChainExtent_.height == 0) {
@@ -719,8 +918,7 @@ void Renderer::RenderFrame() {
 		.colorAttachmentCount = 1,
 		.pColorAttachments = &colorAttachment
 	};
-	// Clear the target and draw the shader-generated plane in one dynamic
-	// rendering pass.
+	// Clear the target and draw the shader-generated plane in one dynamic rendering pass.
 	commandBuffer_.beginRendering(renderingInfo);
 
 	const vk::Viewport viewport{
@@ -732,25 +930,62 @@ void Renderer::RenderFrame() {
 		.maxDepth = 1.0f
 	};
 	const vk::Rect2D scissor{ { 0, 0 }, swapChainExtent_ };
-	const float aspectRatio = static_cast<float>(swapChainExtent_.width) /
-		static_cast<float>(swapChainExtent_.height);
-	auto projection = glm::perspectiveRH_ZO(glm::radians(45.0f), aspectRatio, 0.1f, 1000.0f);
+	const float aspectRatio = static_cast<float>(swapChainExtent_.width) / static_cast<float>(swapChainExtent_.height);
+	const float nearPlane = std::min(cameraPreset_ == 2 ? 0.01f : 0.1f, 0.1f * cameraZoom_);
+	auto projection = glm::perspectiveRH_ZO(glm::radians(45.0f), aspectRatio, nearPlane, 1000.0f);
 	projection[1][1] *= -1.0f;
-	const auto view = glm::lookAt(
-		glm::vec3(-30.0f, 60.0f, -35.0f),
-		glm::vec3(-30.0f, 0.0f, -40.0f),
-		glm::vec3(0.0f, 1.0f, 0.0f));
+	const auto toPlaneX = [](double longitude) {
+		const double u = (longitude + 180.0) / 360.0;
+		return static_cast<float>((2.0 * u - 1.0) * 100.0 * 1.5);
+	};
+	const auto toPlaneZ = [this](double latitude) {
+		const double v = (90.0 - latitude) / 180.0;
+		return static_cast<float>((2.0 * v - 1.0) * planeHalfDepth_ * 1.5);
+	};
+	glm::vec3 target(toPlaneX(-35.0), 10.0f * altitudeWorldUnitsPerKm, toPlaneZ(47.5));
+	glm::vec3 eye;
+	glm::vec3 up(0.0f, 1.0f, 0.0f);
+	switch (cameraPreset_) {
+	case 2: {
+		const auto& params = FluidSolver::simParam;
+		const FluidSolver::FluidSimulationData::latlon start{ params.originLat, params.originLon };
+		const FluidSolver::FluidSimulationData::latlon end{ params.destinationLat, params.destinationLon };
+		FluidSolver::FluidSimulationData route;
+		const double fraction = std::clamp(simulationTime / params.cruiseTime, 0.0, 1.0);
+		const auto center = route.calcRouteCenter(start, end, fraction);
+		const auto before = route.calcRouteCenter(start, end, fraction - 0.0001);
+		const auto after = route.calcRouteCenter(start, end, fraction + 0.0001);
+		target = glm::vec3(toPlaneX(center.lon), static_cast<float>(params.cruiseAlt * altitudeWorldUnitsPerKm), toPlaneZ(center.lat));
+		const glm::vec3 tangent(toPlaneX(after.lon) - toPlaneX(before.lon), 0.0f, toPlaneZ(after.lat) - toPlaneZ(before.lat));
+		const glm::vec3 direction = glm::length(tangent) > 0.0f ? glm::normalize(tangent) : glm::vec3(0.0f, 0.0f, -1.0f);
+		const glm::vec3 left = glm::cross(direction, up);
+		eye = target + (-0.6f * direction + 0.15f * left + glm::vec3(0.0f, 0.2f, 0.0f)) * cameraZoom_;
+		break;
+	}
+	default:
+		eye = target + glm::vec3(0.0f, 120.0f, 160.0f) * cameraZoom_;
+		break;
+	}
+	const auto view = glm::lookAt(eye, target, up);
 	const auto viewProjection = projection * view;
-	const CameraPushConstants camera{ viewProjection, planeHalfDepth_ };
+	const CameraPushConstants camera{
+		viewProjection,
+		glm::vec4(planeHalfDepth_, altitudeWorldUnitsPerKm, 0.0f, 0.0f)
+	};
 	commandBuffer_.bindPipeline(vk::PipelineBindPoint::eGraphics, *graphicsPipeline_);
 	commandBuffer_.setViewport(0, viewport);
 	commandBuffer_.setScissor(0, scissor);
 	const std::array descriptorSets{ *textureDescriptorSet_ };
-	commandBuffer_.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout_,
-		0, descriptorSets, {});
-	commandBuffer_.pushConstants(*pipelineLayout_, vk::ShaderStageFlagBits::eVertex,
-		0, sizeof(camera), &camera);
+	commandBuffer_.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout_, 0, descriptorSets, {});
+	commandBuffer_.pushConstants(*pipelineLayout_, vk::ShaderStageFlagBits::eVertex, 0, sizeof(camera), &camera);
 	commandBuffer_.draw(6, 1, 0, 0);
+	if (visibleParticleCount != 0) {
+		const std::array vertexBuffers{ *particleBuffer_ };
+		const std::array<vk::DeviceSize, 1> offsets{ 0 };
+		commandBuffer_.bindPipeline(vk::PipelineBindPoint::eGraphics, *particlePipeline_);
+		commandBuffer_.bindVertexBuffers(0, vertexBuffers, offsets);
+		commandBuffer_.draw(static_cast<uint32_t>(visibleParticleCount), 1, 0, 0);
+	}
 	commandBuffer_.endRendering();
 
 	const vk::ImageMemoryBarrier toPresent{
@@ -783,7 +1018,8 @@ void Renderer::RenderFrame() {
 		.signalSemaphoreCount = 1,
 		.pSignalSemaphores = &renderFinished
 	};
-	queue_.submit(submitInfo, nullptr);
+	(void)device_.resetFences(*frameFence_);
+	queue_.submit(submitInfo, *frameFence_);
 
 	// Presentation waits until the submitted rendering has signaled completion.
 	const vk::SwapchainKHR swapChain = *swapChain_;
@@ -828,6 +1064,7 @@ void Renderer::RecreateSwapChain() {
 	CreateSwapChain();
 	CreateImageViews();
 	CreateGraphicsPipeline();
+	CreateParticlePipeline();
 }
 
 VKAPI_ATTR vk::Bool32 VKAPI_CALL Renderer::debugCallback(vk::DebugUtilsMessageSeverityFlagBitsEXT severity, vk::DebugUtilsMessageTypeFlagsEXT type,

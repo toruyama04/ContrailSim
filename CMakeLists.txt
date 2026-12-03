@@ -20,7 +20,7 @@ add_library(imgui STATIC
 	${IMGUI_DIR}/imgui_tables.cpp
 	${IMGUI_DIR}/imgui_widgets.cpp
 	${IMGUI_DIR}/backends/imgui_impl_vulkan.cpp
-	${IMGUI_DIR}/backends/imgui_impl_sdl3.cpp "src/SimulationData.cpp")
+	${IMGUI_DIR}/backends/imgui_impl_sdl3.cpp)
 
 target_include_directories(imgui PUBLIC
 	${IMGUI_DIR}
@@ -38,22 +38,27 @@ add_executable(FluidSolver
 	"src/SolverThread.cpp"
 	"src/main.cpp"
 	"src/Application.cpp"
-	"src/RenderThread.cpp"
 	"src/Renderer.cpp"
 	"src/SimulationData.cpp")
 
 set(PLANE_SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 set(PLANE_SHADER_OUTPUTS
 	"${PLANE_SHADER_OUTPUT_DIR}/plane.vert.spv"
-	"${PLANE_SHADER_OUTPUT_DIR}/plane.frag.spv")
+	"${PLANE_SHADER_OUTPUT_DIR}/plane.frag.spv"
+	"${PLANE_SHADER_OUTPUT_DIR}/particle.vert.spv"
+	"${PLANE_SHADER_OUTPUT_DIR}/particle.frag.spv")
 add_custom_command(
 	OUTPUT ${PLANE_SHADER_OUTPUTS}
 	COMMAND ${CMAKE_COMMAND} -E make_directory "${PLANE_SHADER_OUTPUT_DIR}"
 	COMMAND "${GLSLC_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/plane.vert" -o "${PLANE_SHADER_OUTPUT_DIR}/plane.vert.spv"
 	COMMAND "${GLSLC_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/plane.frag" -o "${PLANE_SHADER_OUTPUT_DIR}/plane.frag.spv"
+	COMMAND "${GLSLC_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/particle.vert" -o "${PLANE_SHADER_OUTPUT_DIR}/particle.vert.spv"
+	COMMAND "${GLSLC_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/particle.frag" -o "${PLANE_SHADER_OUTPUT_DIR}/particle.frag.spv"
 	DEPENDS
 		"${CMAKE_CURRENT_SOURCE_DIR}/shaders/plane.vert"
 		"${CMAKE_CURRENT_SOURCE_DIR}/shaders/plane.frag"
+		"${CMAKE_CURRENT_SOURCE_DIR}/shaders/particle.vert"
+		"${CMAKE_CURRENT_SOURCE_DIR}/shaders/particle.frag"
 	VERBATIM)
 add_custom_target(FluidSolverShaders DEPENDS ${PLANE_SHADER_OUTPUTS})
 add_dependencies(FluidSolver FluidSolverShaders)

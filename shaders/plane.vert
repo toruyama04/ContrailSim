@@ -2,7 +2,7 @@
 
 layout(push_constant) uniform Camera {
     mat4 viewProjection;
-    float planeHalfDepth;
+    vec4 planeAltitude;
 } camera;
 
 layout(location = 0) out vec2 textureCoordinate;
@@ -28,7 +28,7 @@ const vec2 textureCoordinates[6] = vec2[](
 
 void main() {
     vec2 planePosition = planeCoordinates[gl_VertexIndex] *
-        vec2(planeHalfWidth, camera.planeHalfDepth) * planeScale;
+        vec2(planeHalfWidth, camera.planeAltitude.x) * planeScale;
     vec3 position = vec3(planePosition.x, 0.0, planePosition.y);
     textureCoordinate = textureCoordinates[gl_VertexIndex];
     gl_Position = camera.viewProjection * vec4(position, 1.0);

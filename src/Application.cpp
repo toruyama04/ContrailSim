@@ -39,8 +39,8 @@ void Application::Setup() {
 		throw std::runtime_error(std::string("SDL_CreateWindow Error: ") + SDL_GetError());
 	}
 
-	// Initialise threads and pass in the 
-	renderthread_.Initialise(window_);
+	// Initialise renderer and start solverthread
+	renderer_.Initialise(window_);
 	solverthread_.Start();
 }
 
@@ -53,15 +53,37 @@ void Application::MainLoop() {
 			if (event.type == SDL_EVENT_QUIT) { // quitting?
 				quit = true;
 			}
+			else if (event.type == SDL_EVENT_KEY_DOWN) {
+				if (event.key.repeat) {
+					continue;
+				}
+				switch (event.key.key) {
+				case SDLK_1:
+					renderer_.SetCameraPreset(1);
+					break;
+				case SDLK_2:
+					renderer_.SetCameraPreset(2);
+					break;
+				case SDLK_SPACE:
+					solverthread_.ToggleRunning();
+					break;
+				case SDLK_F:
+					solverthread_.ToggleFastMode();
+					break;
+				}
+			}
+			else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+				renderer_.ZoomCamera(event.wheel.y);
+			}
 			//TODO: window resizing
 		}
-		renderthread_.RenderLoop();
+		renderer_.RenderFrame(*solverthread_.GetLatestParticleSnapshot(), solverthread_.GetSimulationTime());
 	}
 }
 
 void Application::Cleanup() {
 	solverthread_.Stop();
-	renderthread_.Cleanup();
+	renderer_.Cleanup();
 	if (window_ != nullptr) {
 		SDL_DestroyWindow(window_);
 		window_ = nullptr;

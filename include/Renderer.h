@@ -3,6 +3,8 @@
 #include <iostream>
 #include <vector>
 
+#include "SimulationData.h"
+
 #include <vulkan/vulkan_raii.hpp>
 #include <SDL3/SDL.h>
 
@@ -12,7 +14,9 @@ class Renderer {
 
 public:
 	void Initialise(SDL_Window* window);
-	void RenderFrame();
+	void SetCameraPreset(int preset) noexcept;
+	void ZoomCamera(float wheelDelta) noexcept;
+	void RenderFrame(const std::vector<FluidSolver::ParticlePosition>& particleSnapshot, double simulationTime);
 	void Cleanup();
 
 private:
@@ -26,7 +30,9 @@ private:
 
 	void CreateEarthTexture();
 	void CreateGraphicsPipeline();
+	void CreateParticlePipeline();
 	void CreateCommandResources();
+	std::size_t UpdateParticleBuffer(const std::vector<FluidSolver::ParticlePosition>& particleSnapshot);
 	void RecreateSwapChain();
 
 	static VKAPI_ATTR vk::Bool32 VKAPI_CALL debugCallback(vk::DebugUtilsMessageSeverityFlagBitsEXT severity, vk::DebugUtilsMessageTypeFlagsEXT type,
@@ -59,10 +65,12 @@ private:
 	vk::raii::DescriptorSetLayout textureSetLayout_ = nullptr;
 	vk::raii::PipelineLayout pipelineLayout_ = nullptr;
 	vk::raii::Pipeline graphicsPipeline_ = nullptr;
+	vk::raii::Pipeline particlePipeline_ = nullptr;
 	vk::raii::CommandPool commandPool_ = nullptr;
 	vk::raii::CommandBuffer commandBuffer_ = nullptr;
 	vk::raii::Semaphore imageAvailable_ = nullptr;
 	vk::raii::Semaphore renderFinished_ = nullptr;
+	vk::raii::Fence frameFence_ = nullptr;
 
 	vk::raii::DeviceMemory earthTextureMemory_ = nullptr;
 	vk::raii::Image earthTexture_ = nullptr;
@@ -70,7 +78,13 @@ private:
 	vk::raii::Sampler earthTextureSampler_ = nullptr;
 	vk::raii::DescriptorPool textureDescriptorPool_ = nullptr;
 	vk::raii::DescriptorSet textureDescriptorSet_ = nullptr;
+	vk::raii::Buffer particleBuffer_ = nullptr;
+	vk::raii::DeviceMemory particleBufferMemory_ = nullptr;
+	void* mappedParticleBuffer_ = nullptr;
+	std::size_t particleBufferCapacity_ = 0;
 	float planeHalfDepth_ = 0.0f;
+	int cameraPreset_ = 1;
+	float cameraZoom_ = 1.0f;
 };
 
 
