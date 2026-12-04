@@ -42,6 +42,24 @@ namespace {
 		float altitudeKm;
 		float deposited;
 	};
+
+	std::vector<uint32_t> readShader(const std::filesystem::path& path) {
+		std::ifstream file(path, std::ios::binary | std::ios::ate);
+		if (!file) {
+			throw std::runtime_error("Could not open shader: " + path.string());
+		}
+		const auto end = file.tellg();
+		if (end < 0 || end % static_cast<std::streamoff>(sizeof(uint32_t)) != 0) {
+			throw std::runtime_error("Invalid SPIR-V shader size: " + path.string());
+		}
+		std::vector<uint32_t> code(static_cast<size_t>(end) / sizeof(uint32_t));
+		file.seekg(0);
+		file.read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(end));
+		if (!file) {
+			throw std::runtime_error("Could not read shader: " + path.string());
+		}
+		return code;
+	}
 }
 
 namespace FluidRenderer {
@@ -112,6 +130,10 @@ void Renderer::ZoomCamera(float wheelDelta) noexcept {
 	constexpr float minZoom = 0.001f;
 	constexpr float maxZoom = 1000000.0f;
 	cameraZoom_ = std::clamp(requestedZoom, minZoom, maxZoom);
+}
+
+void Renderer::RequestResize() noexcept {
+	resizeRequested_ = true;
 }
 
 void Renderer::Cleanup() {
@@ -585,27 +607,6 @@ void Renderer::CreateEarthTexture() {
 void Renderer::CreateGraphicsPipeline() {
 	// Load the build-generated SPIR-V modules; the plane geometry comes from the
 	//	vertex shader, so this pipeline has no vertex-buffer input.
-	auto readShader = [](const std::filesystem::path& path) {
-		std::ifstream file(path, std::ios::binary | std::ios::ate); // go to end of file
-		if (!file) {
-			throw std::runtime_error("Could not open shader: " + path.string());
-		}
-
-		const auto end = file.tellg();
-		if (end < 0 || end % static_cast<std::streamoff>(sizeof(uint32_t)) != 0) {
-			throw std::runtime_error("Invalid SPIR-V shader size: " + path.string());
-		}
-
-		std::vector<uint32_t> code(static_cast<size_t>(end) / sizeof(uint32_t));
-		file.seekg(0);
-		file.read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(end));
-		if (!file) {
-			throw std::runtime_error("Could not read shader: " + path.string());
-		}
-
-		return code;
-	};
-
 	const std::filesystem::path shaderDirectory(FLUID_SHADER_DIR); // from CMAKE
 	const auto vertexCode = readShader(shaderDirectory / "plane.vert.spv");
 	const auto fragmentCode = readShader(shaderDirectory / "plane.frag.spv");
@@ -656,7 +657,6 @@ void Renderer::CreateGraphicsPipeline() {
 		.attachmentCount = 1,
 		.pAttachments = &colorBlendAttachment
 	};
-	// Set viewport/scissor per frame so the pipeline can use the current extent.
 	const std::array dynamicStates{
 		vk::DynamicState::eViewport,
 		vk::DynamicState::eScissor
@@ -703,24 +703,6 @@ void Renderer::CreateGraphicsPipeline() {
 }
 
 void Renderer::CreateParticlePipeline() {
-	auto readShader = [](const std::filesystem::path& path) {
-		std::ifstream file(path, std::ios::binary | std::ios::ate);
-		if (!file) {
-			throw std::runtime_error("Could not open shader: " + path.string());
-		}
-		const auto end = file.tellg();
-		if (end < 0 || end % static_cast<std::streamoff>(sizeof(uint32_t)) != 0) {
-			throw std::runtime_error("Invalid SPIR-V shader size: " + path.string());
-		}
-		std::vector<uint32_t> code(static_cast<size_t>(end) / sizeof(uint32_t));
-		file.seekg(0);
-		file.read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(end));
-		if (!file) {
-			throw std::runtime_error("Could not read shader: " + path.string());
-		}
-		return code;
-	};
-
 	const std::filesystem::path shaderDirectory(FLUID_SHADER_DIR);
 	const auto vertexCode = readShader(shaderDirectory / "particle.vert.spv");
 	const auto fragmentCode = readShader(shaderDirectory / "particle.frag.spv");
@@ -844,7 +826,7 @@ void Renderer::CreateCommandResources() {
 	});
 }
 
-std::size_t Renderer::UpdateParticleBuffer(const std::vector<FluidSolver::ParticlePosition>& particleSnapshot) {
+std::size_t Renderer::UpdateParticleBuffer(const std::vector<FluidSolver::Particle>& particleSnapshot) {
 	if (particleSnapshot.size() > particleBufferCapacity_) {
 		if (mappedParticleBuffer_ != nullptr) {
 			particleBufferMemory_.unmapMemory();
@@ -883,27 +865,27 @@ std::size_t Renderer::UpdateParticleBuffer(const std::vector<FluidSolver::Partic
 	auto* vertices = static_cast<ParticleVertex*>(mappedParticleBuffer_);
 	std::size_t visibleCount = 0;
 	for (const auto& particle : particleSnapshot) {
-		if (particle.state == FluidSolver::ParticleState::Unreleased) {
+		if (particle.state == FluidSolver::ParticleState::Unactivated) {
 			continue;
 		}
 		vertices[visibleCount++] = {
-			static_cast<float>(particle.longitudeDegrees),
-			static_cast<float>(particle.latitudeDegrees),
-			static_cast<float>(particle.altitudeKm),
+			static_cast<float>(particle.lon),
+			static_cast<float>(particle.lat),
+			static_cast<float>(particle.alt),
 			particle.state == FluidSolver::ParticleState::MaturePlume ? 1.0f : 0.0f
 		};
 	}
 	return visibleCount;
 }
 
-void Renderer::RenderFrame(const std::vector<FluidSolver::ParticlePosition>& particleSnapshot, double simulationTime) {
+void Renderer::RenderFrame(const std::vector<FluidSolver::Particle>& particleSnapshot, double simulationTime) {
 	// This single in-flight frame fence also makes the mapped vertex buffer safe to update.
 	(void)device_.waitForFences(*frameFence_, true, std::numeric_limits<uint64_t>::max());
 	const std::size_t visibleParticleCount = UpdateParticleBuffer(particleSnapshot);
 
 	// A minimized window has no drawable extent; retry swapchain creation once
 	// SDL reports usable pixel dimensions again.
-	if (swapChainExtent_.width == 0 || swapChainExtent_.height == 0) {
+	if (resizeRequested_ || swapChainExtent_.width == 0 || swapChainExtent_.height == 0) {
 		int width = 0;
 		int height = 0;
 		SDL_GetWindowSizeInPixels(window_, &width, &height);
@@ -911,7 +893,7 @@ void Renderer::RenderFrame(const std::vector<FluidSolver::ParticlePosition>& par
 			return;
 		}
 		RecreateSwapChain();
-		if (swapChainExtent_.width == 0 || swapChainExtent_.height == 0) {
+		if (resizeRequested_ || swapChainExtent_.width == 0 || swapChainExtent_.height == 0) {
 			return;
 		}
 	}
@@ -934,8 +916,7 @@ void Renderer::RenderFrame(const std::vector<FluidSolver::ParticlePosition>& par
 	ImGui_ImplSDL3_NewFrame();
 	ImGui::NewFrame();
 	const auto activeParticles = std::count_if(particleSnapshot.begin(), particleSnapshot.end(), [](const auto& particle) {
-		return particle.state != FluidSolver::ParticleState::Unreleased &&
-			particle.state != FluidSolver::ParticleState::Extinguished;
+		return particle.state != FluidSolver::ParticleState::Unactivated && particle.state != FluidSolver::ParticleState::Extinguished;
 	});
 	const auto& params = FluidSolver::simParam;
 	ImGui::Begin("Simulation");
@@ -951,7 +932,11 @@ void Renderer::RenderFrame(const std::vector<FluidSolver::ParticlePosition>& par
 	ImGui::Text("Pressure: %.0f Pa", params.cruiseP);
 	ImGui::Text("RH (ice): %.1f%%", params.rh_i);
 	ImGui::Separator();
-	ImGui::Text("T_SAC: %.1f%%", params.t_SAC);
+	ImGui::Text("T_SAC: %.1f% K", params.t_SAC);
+	ImGui::Text("n_ice before: %.1f", params.soot_per_p);
+	ImGui::Text("n_ice after: %.1f", params.n_ice);
+	ImGui::Text("f_a: %f%%", params.f_a * 100.0);
+	ImGui::Text("f_ns: %f%%", params.f_ns * 100.0);
 	ImGui::End();
 	ImGui::Render();
 
@@ -1129,7 +1114,8 @@ void Renderer::RecreateSwapChain() {
 	int height = 0;
 	SDL_GetWindowSizeInPixels(window_, &width, &height);
 	const auto surfaceExtent = physicalDevice_.getSurfaceCapabilitiesKHR(*surface_).currentExtent;
-	if (width <= 0 || height <= 0 || surfaceExtent.width == 0 || surfaceExtent.height == 0) {
+	if ((SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) ||
+		width <= 0 || height <= 0 || surfaceExtent.width == 0 || surfaceExtent.height == 0) {
 		swapChainExtent_ = {};
 		return;
 	}
@@ -1144,6 +1130,7 @@ void Renderer::RecreateSwapChain() {
 	CreateGraphicsPipeline();
 	CreateParticlePipeline();
 	InitialiseImGuiVulkan();
+	resizeRequested_ = false;
 }
 
 VKAPI_ATTR vk::Bool32 VKAPI_CALL Renderer::debugCallback(vk::DebugUtilsMessageSeverityFlagBitsEXT severity, vk::DebugUtilsMessageTypeFlagsEXT type,

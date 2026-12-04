@@ -47,7 +47,7 @@ void FluidSimulationData::setupSimData() {
 		fractions.push_back(
 			static_cast<double>(i) / static_cast<double>(waypointNum));
 	}
-	waypoints_ = calcWaypoints(origin_, destination_, fractions);
+	particle_latlon_ = calcWaypoints(origin_, destination_, fractions);
 }
 
 FluidSimulationData::latlon FluidSimulationData::calcRouteCenter(latlon start, latlon end, double fraction) {

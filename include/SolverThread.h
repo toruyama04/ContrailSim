@@ -19,7 +19,7 @@ public:
 	void ToggleRunning() noexcept;
 	void ToggleFastMode() noexcept;
 	double GetSimulationTime() const noexcept;
-	std::shared_ptr<const std::vector<FluidSolver::ParticlePosition>> GetLatestParticleSnapshot() const noexcept;
+	std::shared_ptr<const std::vector<FluidSolver::Particle>> GetLatestParticleSnapshot() const noexcept;
 
 private:
 	void SolverLoop(std::stop_token stopToken);

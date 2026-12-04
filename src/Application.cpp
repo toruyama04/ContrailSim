@@ -78,7 +78,10 @@ void Application::MainLoop() {
 			else if (event.type == SDL_EVENT_MOUSE_WHEEL && !ImGui::GetIO().WantCaptureMouse) {
 				renderer_.ZoomCamera(event.wheel.y);
 			}
-			//TODO: window resizing
+			else if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+				event.type == SDL_EVENT_WINDOW_MINIMIZED || event.type == SDL_EVENT_WINDOW_RESTORED) {
+				renderer_.RequestResize();
+			}
 		}
 		renderer_.RenderFrame(*solverthread_.GetLatestParticleSnapshot(), solverthread_.GetSimulationTime());
 	}

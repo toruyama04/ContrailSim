@@ -38,7 +38,7 @@ double SolverThread::GetSimulationTime() const noexcept {
 	return solver_.GetSimulationTime();
 }
 
-std::shared_ptr<const std::vector<FluidSolver::ParticlePosition>> SolverThread::GetLatestParticleSnapshot() const noexcept {
+std::shared_ptr<const std::vector<FluidSolver::Particle>> SolverThread::GetLatestParticleSnapshot() const noexcept {
 	return solver_.GetLatestParticleSnapshot();
 }
 

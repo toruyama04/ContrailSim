@@ -15,14 +15,14 @@ public:
 	Solver();
 	void Step(std::chrono::duration<double> deltaTime);
 	double GetSimulationTime() const noexcept;
-	std::shared_ptr<const std::vector<ParticlePosition>> GetLatestParticleSnapshot() const noexcept;
+	std::shared_ptr<const std::vector<Particle>> GetLatestParticleSnapshot() const noexcept;
 
 private:
 	void PublishParticleSnapshot();
 
 	std::atomic<double> simTimeSeconds_{ 0.0 };
 	std::vector<Particle> particles_;
-	std::atomic<std::shared_ptr<const std::vector<ParticlePosition>>> latestParticleSnapshot_;
+	std::atomic<std::shared_ptr<const std::vector<Particle>>> latestParticleSnapshot_;
 };
 
 

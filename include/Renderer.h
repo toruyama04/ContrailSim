@@ -16,7 +16,8 @@ public:
 	void Initialise(SDL_Window* window);
 	void SetCameraPreset(int preset) noexcept;
 	void ZoomCamera(float wheelDelta) noexcept;
-	void RenderFrame(const std::vector<FluidSolver::ParticlePosition>& particleSnapshot, double simulationTime);
+	void RequestResize() noexcept;
+	void RenderFrame(const std::vector<FluidSolver::Particle>& particleSnapshot, double simulationTime);
 	void Cleanup();
 
 private:
@@ -33,7 +34,7 @@ private:
 	void CreateParticlePipeline();
 	void CreateCommandResources();
 	void InitialiseImGuiVulkan();
-	std::size_t UpdateParticleBuffer(const std::vector<FluidSolver::ParticlePosition>& particleSnapshot);
+	std::size_t UpdateParticleBuffer(const std::vector<FluidSolver::Particle>& particleSnapshot);
 	void RecreateSwapChain();
 
 	static VKAPI_ATTR vk::Bool32 VKAPI_CALL debugCallback(vk::DebugUtilsMessageSeverityFlagBitsEXT severity, vk::DebugUtilsMessageTypeFlagsEXT type,
@@ -63,6 +64,7 @@ private:
 	uint32_t queueFamilyIndex_ = 0;
 	bool deviceInitialized_ = false;
 	bool imguiContextCreated_ = false;
+	bool resizeRequested_ = false;
 
 	vk::raii::DescriptorSetLayout textureSetLayout_ = nullptr;
 	vk::raii::PipelineLayout pipelineLayout_ = nullptr;

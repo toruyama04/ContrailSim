@@ -2,6 +2,7 @@
 
 #include "SimulationData.h"
 
+#include <cmath>
 #include <utility>
 
 namespace FluidSolver {
@@ -32,11 +33,37 @@ Solver::Solver() {
 
 void Solver::Step(std::chrono::duration<double> dt) {
 	const double simulationTime = simTimeSeconds_.fetch_add(dt.count(), std::memory_order_relaxed) + dt.count();
+
+	if (simParam.t_SAC > 0) return; // shouldn't bother since no contrail will form, stay unactivated..
+
+	constexpr double jetPhaseSeconds = 5.0;
+	constexpr double vortexPhaseSeconds = 15.0;
+	const double matureIntensity = simParam.f_a * simParam.f_ns;
+
 	for (auto& particle : particles_) {
-		if (particle.state == ParticleState::Unreleased && simulationTime >= particle.releaseT) {
-			particle.state = ParticleState::Released;
+		if (particle.state == ParticleState::Extinguished) {
+			particle.aliveT += dt.count();
+			continue;
+		}
+		if (simulationTime < particle.releaseT) {
+			continue;
 		}
 
+		particle.aliveT = simulationTime - particle.releaseT;
+		// Interpolate normalized visual intensity by age, not physical ice density.
+		if (particle.aliveT < jetPhaseSeconds) {
+			particle.state = ParticleState::Jetphase;
+			particle.icedensity = std::lerp(1.0, simParam.f_a, particle.aliveT / jetPhaseSeconds);
+		}
+		else if (particle.aliveT < jetPhaseSeconds + vortexPhaseSeconds) {
+			particle.state = ParticleState::Vortexphase;
+			particle.icedensity = std::lerp(simParam.f_a, matureIntensity,
+				(particle.aliveT - jetPhaseSeconds) / vortexPhaseSeconds);
+		}
+		else {
+			particle.state = ParticleState::MaturePlume;
+			particle.icedensity = matureIntensity;
+		}
 	}
 	PublishParticleSnapshot();
 }
@@ -45,21 +72,12 @@ double Solver::GetSimulationTime() const noexcept {
 	return simTimeSeconds_.load(std::memory_order_relaxed);
 }
 
-std::shared_ptr<const std::vector<ParticlePosition>> Solver::GetLatestParticleSnapshot() const noexcept {
+std::shared_ptr<const std::vector<Particle>> Solver::GetLatestParticleSnapshot() const noexcept {
 	return latestParticleSnapshot_.load(std::memory_order_acquire);
 }
 
 void Solver::PublishParticleSnapshot() {
-	auto snapshot = std::make_shared<std::vector<ParticlePosition>>();
-	snapshot->reserve(particles_.size());
-	for (const auto& particle : particles_) {
-		snapshot->push_back({
-			particle.lon,
-			particle.lat,
-			particle.alt,
-			particle.state
-		});
-	}
+	auto snapshot = std::make_shared<const std::vector<Particle>>(particles_);
 	latestParticleSnapshot_.store(std::move(snapshot), std::memory_order_release);
 }
 
