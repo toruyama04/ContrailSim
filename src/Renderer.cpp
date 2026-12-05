@@ -18,10 +18,13 @@
 #include <fstream>
 #include <glm/ext/matrix_clip_space.hpp>
 #include <glm/ext/matrix_transform.hpp>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <stdexcept>
 #include <utility>
+
+/* Lots of content was written following https://docs.vulkan.org/spec/latest/index.html */
 
 namespace {
 #ifdef NDEBUG
@@ -33,14 +36,18 @@ namespace {
 	struct CameraPushConstants {
 		glm::mat4 viewProjection;
 		glm::vec4 planeAltitude;
+		glm::vec4 origin;
 	};
-	constexpr float altitudeWorldUnitsPerKm = 1.0f; // Rendering scale only.
+	constexpr float altitudeWorldUnitsPerKm = 1.0f; // Rendering scale
+	constexpr double maxSpriteScale = 3.0; // Illustrative diameter multiplier.
 
 	struct ParticleVertex {
-		float longitudeDegrees;
-		float latitudeDegrees;
-		float altitudeKm;
-		float deposited;
+		float x;
+		float y;
+		float z;
+		float maturePlume;
+		float intensity;
+		float spriteScale;
 	};
 
 	std::vector<uint32_t> readShader(const std::filesystem::path& path) {
@@ -90,9 +97,6 @@ void Renderer::Initialise(SDL_Window* window) {
 }
 
 void Renderer::InitialiseImGuiVulkan() {
-	if (swapChainImages_.size() < 2) {
-		throw std::runtime_error("ImGui requires at least two swapchain images");
-	}
 	const VkFormat colorFormat = static_cast<VkFormat>(swapChainSurfaceFormat_.format);
 	ImGui_ImplVulkan_InitInfo info{};
 	info.ApiVersion = VK_API_VERSION_1_4;
@@ -118,18 +122,20 @@ void Renderer::InitialiseImGuiVulkan() {
 	}
 }
 
-void Renderer::SetCameraPreset(int preset) noexcept {
-	if (preset >= 1 && preset <= 2) {
-		cameraPreset_ = preset;
-	}
-}
-
 void Renderer::ZoomCamera(float wheelDelta) noexcept {
 	const float requestedZoom = cameraZoom_ * std::pow(0.9f, wheelDelta);
 	// Keep a representable eye-target separation and avoid overflow in camera matrix math.
 	constexpr float minZoom = 0.001f;
-	constexpr float maxZoom = 1000000.0f;
+	constexpr float maxZoom = 100000.0f;
 	cameraZoom_ = std::clamp(requestedZoom, minZoom, maxZoom);
+}
+
+void Renderer::MoveCamera(const std::vector<FluidSolver::Particle>& particles, bool later) {
+	particleCamera_.Move(particles, later);
+}
+
+void Renderer::FollowNewestParticle() noexcept {
+	particleCamera_.FollowNewest();
 }
 
 void Renderer::RequestResize() noexcept {
@@ -257,11 +263,8 @@ void Renderer::CreateInstance() {
 void Renderer::SetupDebugMessenger() {
 	if (!enableValidationLayers) return;
 	
-	vk::DebugUtilsMessageSeverityFlagsEXT severityFlags(vk::DebugUtilsMessageSeverityFlagBitsEXT::eWarning |
-		vk::DebugUtilsMessageSeverityFlagBitsEXT::eError);
-	vk::DebugUtilsMessageTypeFlagsEXT     messageTypeFlags(
-		vk::DebugUtilsMessageTypeFlagBitsEXT::eGeneral | vk::DebugUtilsMessageTypeFlagBitsEXT::ePerformance | 
-		vk::DebugUtilsMessageTypeFlagBitsEXT::eValidation);
+	vk::DebugUtilsMessageSeverityFlagsEXT severityFlags(vk::DebugUtilsMessageSeverityFlagBitsEXT::eWarning | vk::DebugUtilsMessageSeverityFlagBitsEXT::eError);
+	vk::DebugUtilsMessageTypeFlagsEXT messageTypeFlags(vk::DebugUtilsMessageTypeFlagBitsEXT::eGeneral | vk::DebugUtilsMessageTypeFlagBitsEXT::ePerformance | vk::DebugUtilsMessageTypeFlagBitsEXT::eValidation);
 	vk::DebugUtilsMessengerCreateInfoEXT debugUtilsMessengerCreateInfoEXT{ 
 		.messageSeverity = severityFlags,
 		.messageType = messageTypeFlags,
@@ -288,7 +291,9 @@ void Renderer::PickPhysicalDevice() {
 		* use device.getFeatures() for optional: texture compression, 64-bit floats (double), multi viewport rendering
 		*/
 
-		bool supportsVulkan1_4 = device.getProperties().apiVersion >= VK_API_VERSION_1_4;
+		const auto properties = device.getProperties();
+		bool supportsVulkan1_4 = properties.apiVersion >= VK_API_VERSION_1_4;
+		bool supportsPointSize = properties.limits.pointSizeRange[0] <= 10.0f && properties.limits.pointSizeRange[1] >= 10.0f; // using large points property
 
 		/*
 		* Almost every operation in Vulkan requires commands to be submitted to a queue
@@ -302,16 +307,15 @@ void Renderer::PickPhysicalDevice() {
 			return std::ranges::any_of(availableDeviceExt, [required](auto const& available) { return strcmp(available.extensionName, required) == 0; }); });
 
 		auto features = device.template getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan13Features, vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>();
-		bool supportsRequiredFeatures = features.template get<vk::PhysicalDeviceVulkan13Features>().dynamicRendering && features.template get<vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>().extendedDynamicState;
+		bool supportsRequiredFeatures = features.template get<vk::PhysicalDeviceFeatures2>().features.largePoints &&
+			features.template get<vk::PhysicalDeviceVulkan13Features>().dynamicRendering && features.template get<vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>().extendedDynamicState;
 
-		return supportsVulkan1_4 && supportsGraphics && supportsAllRequiredExtensions && supportsRequiredFeatures;
-		});
-	if (devIter == devices.end())
-	{
-		throw std::runtime_error("failed to find a suitable GPU");
-	}
+		return supportsVulkan1_4 && supportsGraphics && supportsAllRequiredExtensions && supportsRequiredFeatures && supportsPointSize;
+	});
+	if (devIter == devices.end()) throw std::runtime_error("failed to find a suitable GPU with 10-pixel large point support");
 
 	physicalDevice_ = *devIter;
+	maxPointSize_ = std::min(64.0f, physicalDevice_.getProperties().limits.pointSizeRange[1]);
 }
 
 void Renderer::CreateLogicalDevice() {
@@ -321,30 +325,23 @@ void Renderer::CreateLogicalDevice() {
 	uint32_t queueIndex = ~0;
 	for (uint32_t qfpIndex = 0; qfpIndex < queueFamilyProperties.size(); qfpIndex++)
 	{
-		if ((queueFamilyProperties[qfpIndex].queueFlags & vk::QueueFlagBits::eGraphics) &&
-			physicalDevice_.getSurfaceSupportKHR(qfpIndex, *surface_))
-		{
+		if ((queueFamilyProperties[qfpIndex].queueFlags & vk::QueueFlagBits::eGraphics) && physicalDevice_.getSurfaceSupportKHR(qfpIndex, *surface_)) {
 			// found a queue family that supports both graphics and present
 			queueIndex = qfpIndex;
 			break;
 		}
 	}
-	if (queueIndex == ~0)
-	{
+	if (queueIndex == ~0) {
 		throw std::runtime_error("Could not find a queue for graphics and present -> terminating");
 	}
 	queueFamilyIndex_ = queueIndex;
 
 	// query for Vulkan 1.3 features
-	vk::StructureChain<vk::PhysicalDeviceFeatures2,
-		vk::PhysicalDeviceVulkan11Features,
-		vk::PhysicalDeviceVulkan13Features,
-		vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>
-		featureChain = {
-			{},
-			{.shaderDrawParameters = true},
-			{.dynamicRendering = true},
-			{.extendedDynamicState = true}
+	vk::StructureChain<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features, vk::PhysicalDeviceVulkan13Features, vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT> featureChain = {
+		{.features = {.largePoints = true}},
+		{.shaderDrawParameters = true},
+		{.dynamicRendering = true},
+		{.extendedDynamicState = true}
 	};
 
 	// create a Device
@@ -384,24 +381,26 @@ void Renderer::CreateSwapChain() {
 
 	// choose swap min image count
 	uint32_t minImageCount = std::max(3u, surfaceCapabilities.minImageCount);
-	if ((0 < surfaceCapabilities.maxImageCount) && (surfaceCapabilities.maxImageCount < minImageCount))
-	{
+	if ((0 < surfaceCapabilities.maxImageCount) && (surfaceCapabilities.maxImageCount < minImageCount)) {
 		minImageCount = surfaceCapabilities.maxImageCount;
 	}
 
 	std::vector<vk::SurfaceFormatKHR> const& availableFormats = physicalDevice_.getSurfaceFormatsKHR(*surface_);
 	assert(!availableFormats.empty());
-	const auto formatIt = std::ranges::find_if(
-		availableFormats,
-		[](const auto& format) { return format.format == vk::Format::eB8G8R8A8Srgb && format.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear; });
+	const auto formatIt = std::ranges::find_if(availableFormats, [](const auto& format) {
+		return format.format == vk::Format::eB8G8R8A8Srgb && format.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear;
+	});
+
 	swapChainSurfaceFormat_ = formatIt != availableFormats.end() ? *formatIt : availableFormats[0];
 
 	std::vector<vk::PresentModeKHR> availablePresentModes = physicalDevice_.getSurfacePresentModesKHR(*surface_);
 	assert(std::ranges::any_of(availablePresentModes, [](auto presentMode) { return presentMode == vk::PresentModeKHR::eFifo; }));
 	vk::PresentModeKHR presentMode = std::ranges::any_of(availablePresentModes, [](const vk::PresentModeKHR value) { 
-		return vk::PresentModeKHR::eMailbox == value; }) ? vk::PresentModeKHR::eMailbox : vk::PresentModeKHR::eFifo;
+		return vk::PresentModeKHR::eMailbox == value; 
+	}) ? vk::PresentModeKHR::eMailbox : vk::PresentModeKHR::eFifo;
 
-	vk::SwapchainCreateInfoKHR swapChainCreateInfo{ .surface = *surface_,
+	vk::SwapchainCreateInfoKHR swapChainCreateInfo{ 
+		.surface = *surface_,
 		.minImageCount = minImageCount,
 		.imageFormat = swapChainSurfaceFormat_.format,
 		.imageColorSpace = swapChainSurfaceFormat_.colorSpace,
@@ -414,8 +413,7 @@ void Renderer::CreateSwapChain() {
 		.presentMode = presentMode,
 		.clipped = true };
 
-	swapChainCreateInfo.oldSwapchain = static_cast<VkSwapchainKHR>(*swapChain_) != VK_NULL_HANDLE
-		? *swapChain_ : vk::SwapchainKHR{};
+	swapChainCreateInfo.oldSwapchain = static_cast<VkSwapchainKHR>(*swapChain_) != VK_NULL_HANDLE ? *swapChain_ : vk::SwapchainKHR{};
 	vk::raii::SwapchainKHR newSwapChain(device_, swapChainCreateInfo);
 	swapChain_ = std::move(newSwapChain);
 	swapChainImages_ = swapChain_.getImages();
@@ -429,8 +427,7 @@ void Renderer::CreateImageViews() {
 		.format = swapChainSurfaceFormat_.format,
 		.subresourceRange = { vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1 } };
 
-	for (auto& image : swapChainImages_)
-	{
+	for (auto& image : swapChainImages_) {
 		imageViewCreateInfo.image = image;
 		swapChainImageViews_.emplace_back(device_, imageViewCreateInfo);
 	}
@@ -452,8 +449,7 @@ void Renderer::CreateEarthTexture() {
 	const auto findMemoryType = [this](uint32_t typeFilter, vk::MemoryPropertyFlags properties) {
 		const auto memoryProperties = physicalDevice_.getMemoryProperties();
 		for (uint32_t i = 0; i < memoryProperties.memoryTypeCount; ++i) {
-			if ((typeFilter & (1u << i)) &&
-				(memoryProperties.memoryTypes[i].propertyFlags & properties) == properties) {
+			if ((typeFilter & (1u << i)) && (memoryProperties.memoryTypes[i].propertyFlags & properties) == properties) {
 				return i;
 			}
 		}
@@ -605,11 +601,11 @@ void Renderer::CreateEarthTexture() {
 /* ----------Graphics Pipeline ----------- */
 
 void Renderer::CreateGraphicsPipeline() {
-	// Load the build-generated SPIR-V modules; the plane geometry comes from the
-	//	vertex shader, so this pipeline has no vertex-buffer input.
+	// Load the build-generated SPIR-V modules
 	const std::filesystem::path shaderDirectory(FLUID_SHADER_DIR); // from CMAKE
 	const auto vertexCode = readShader(shaderDirectory / "plane.vert.spv");
 	const auto fragmentCode = readShader(shaderDirectory / "plane.frag.spv");
+
 	vk::raii::ShaderModule vertexShader(device_, vk::ShaderModuleCreateInfo{
 		.codeSize = vertexCode.size() * sizeof(uint32_t),
 		.pCode = vertexCode.data()
@@ -706,6 +702,7 @@ void Renderer::CreateParticlePipeline() {
 	const std::filesystem::path shaderDirectory(FLUID_SHADER_DIR);
 	const auto vertexCode = readShader(shaderDirectory / "particle.vert.spv");
 	const auto fragmentCode = readShader(shaderDirectory / "particle.frag.spv");
+
 	vk::raii::ShaderModule vertexShader(device_, vk::ShaderModuleCreateInfo{
 		.codeSize = vertexCode.size() * sizeof(uint32_t),
 		.pCode = vertexCode.data()
@@ -714,6 +711,7 @@ void Renderer::CreateParticlePipeline() {
 		.codeSize = fragmentCode.size() * sizeof(uint32_t),
 		.pCode = fragmentCode.data()
 	});
+
 	const std::array shaderStages{
 		vk::PipelineShaderStageCreateInfo{
 			.stage = vk::ShaderStageFlagBits::eVertex,
@@ -726,12 +724,13 @@ void Renderer::CreateParticlePipeline() {
 			.pName = "main"
 		}
 	};
+
 	const vk::VertexInputBindingDescription vertexBinding{
 		.binding = 0,
 		.stride = sizeof(ParticleVertex),
 		.inputRate = vk::VertexInputRate::eVertex
 	};
-	const std::array vertexAttributes{
+	const std::array vertexAttributes{ // uniform values
 		vk::VertexInputAttributeDescription{
 			.location = 0,
 			.binding = 0,
@@ -742,7 +741,19 @@ void Renderer::CreateParticlePipeline() {
 			.location = 1,
 			.binding = 0,
 			.format = vk::Format::eR32Sfloat,
-			.offset = offsetof(ParticleVertex, deposited)
+			.offset = offsetof(ParticleVertex, maturePlume)
+		},
+		vk::VertexInputAttributeDescription{
+			.location = 2,
+			.binding = 0,
+			.format = vk::Format::eR32Sfloat,
+			.offset = offsetof(ParticleVertex, intensity)
+		},
+		vk::VertexInputAttributeDescription{
+			.location = 3,
+			.binding = 0,
+			.format = vk::Format::eR32Sfloat,
+			.offset = offsetof(ParticleVertex, spriteScale)
 		}
 	};
 	const vk::PipelineVertexInputStateCreateInfo vertexInputInfo{
@@ -768,7 +779,13 @@ void Renderer::CreateParticlePipeline() {
 		.rasterizationSamples = vk::SampleCountFlagBits::e1
 	};
 	const vk::PipelineColorBlendAttachmentState colorBlendAttachment{
-		.blendEnable = VK_FALSE,
+		.blendEnable = VK_TRUE,
+		.srcColorBlendFactor = vk::BlendFactor::eSrcAlpha,
+		.dstColorBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha,
+		.colorBlendOp = vk::BlendOp::eAdd,
+		.srcAlphaBlendFactor = vk::BlendFactor::eOne,
+		.dstAlphaBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha,
+		.alphaBlendOp = vk::BlendOp::eAdd,
 		.colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA
 	};
 	const vk::PipelineColorBlendStateCreateInfo colorBlendState{
@@ -826,53 +843,53 @@ void Renderer::CreateCommandResources() {
 	});
 }
 
-std::size_t Renderer::UpdateParticleBuffer(const std::vector<FluidSolver::Particle>& particleSnapshot) {
-	if (particleSnapshot.size() > particleBufferCapacity_) {
-		if (mappedParticleBuffer_ != nullptr) {
-			particleBufferMemory_.unmapMemory();
-		}
-		particleBuffer_ = nullptr;
-		particleBufferMemory_ = nullptr;
-		particleBufferCapacity_ = particleSnapshot.size();
-
-		const vk::DeviceSize bufferSize = particleBufferCapacity_ * sizeof(ParticleVertex);
-		particleBuffer_ = vk::raii::Buffer(device_, vk::BufferCreateInfo{
-			.size = bufferSize,
-			.usage = vk::BufferUsageFlagBits::eVertexBuffer,
-			.sharingMode = vk::SharingMode::eExclusive
-		});
-		const auto requirements = particleBuffer_.getMemoryRequirements();
-		const auto memoryProperties = physicalDevice_.getMemoryProperties();
-		uint32_t memoryTypeIndex = 0;
-		for (; memoryTypeIndex < memoryProperties.memoryTypeCount; ++memoryTypeIndex) {
-			if ((requirements.memoryTypeBits & (1u << memoryTypeIndex)) && (memoryProperties.memoryTypes[memoryTypeIndex].propertyFlags &
-				(vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)) ==
-				(vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)) {
-				break;
-			}
-		}
-		if (memoryTypeIndex == memoryProperties.memoryTypeCount) {
-			throw std::runtime_error("No host-visible coherent memory type for particle buffer");
-		}
-		particleBufferMemory_ = vk::raii::DeviceMemory(device_, vk::MemoryAllocateInfo{
-			.allocationSize = requirements.size,
-			.memoryTypeIndex = memoryTypeIndex
-		});
-		particleBuffer_.bindMemory(*particleBufferMemory_, 0);
-		mappedParticleBuffer_ = particleBufferMemory_.mapMemory(0, bufferSize);
+std::size_t Renderer::UpdateParticleBuffer(const std::vector<FluidSolver::Particle>& particleSnapshot, double originX, double originY, double originZ) {
+	if (mappedParticleBuffer_ != nullptr) {
+		particleBufferMemory_.unmapMemory();
 	}
+	particleBuffer_ = nullptr;
+	particleBufferMemory_ = nullptr;
+	particleBufferCapacity_ = particleSnapshot.size();
 
-	auto* vertices = static_cast<ParticleVertex*>(mappedParticleBuffer_);
+	const vk::DeviceSize bufferSize = particleBufferCapacity_ * sizeof(ParticleVertex);
+	particleBuffer_ = vk::raii::Buffer(device_, vk::BufferCreateInfo{
+		.size = bufferSize,
+		.usage = vk::BufferUsageFlagBits::eVertexBuffer,
+		.sharingMode = vk::SharingMode::eExclusive
+	});
+	const auto requirements = particleBuffer_.getMemoryRequirements();
+	const auto memoryProperties = physicalDevice_.getMemoryProperties();
+	uint32_t memoryTypeIndex = 0;
+	for (; memoryTypeIndex < memoryProperties.memoryTypeCount; ++memoryTypeIndex) {
+		if ((requirements.memoryTypeBits & (1u << memoryTypeIndex)) && (memoryProperties.memoryTypes[memoryTypeIndex].propertyFlags &
+			(vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)) ==
+			(vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)) {
+			break;
+		}
+	}
+	if (memoryTypeIndex == memoryProperties.memoryTypeCount) {
+		throw std::runtime_error("No host-visible coherent memory type for particle buffer");
+	}
+	particleBufferMemory_ = vk::raii::DeviceMemory(device_, vk::MemoryAllocateInfo{
+		.allocationSize = requirements.size,
+		.memoryTypeIndex = memoryTypeIndex
+	});
+	particleBuffer_.bindMemory(*particleBufferMemory_, 0);
+	mappedParticleBuffer_ = particleBufferMemory_.mapMemory(0, bufferSize);
+
+	auto* vertices = static_cast<ParticleVertex*>(mappedParticleBuffer_); // CPU - GPU sync..
 	std::size_t visibleCount = 0;
 	for (const auto& particle : particleSnapshot) {
-		if (particle.state == FluidSolver::ParticleState::Unactivated) {
+		if (particle.state == FluidSolver::ParticleState::Unactivated || particle.state == FluidSolver::ParticleState::Extinguished) {
 			continue;
 		}
 		vertices[visibleCount++] = {
-			static_cast<float>(particle.lon),
-			static_cast<float>(particle.lat),
-			static_cast<float>(particle.alt),
-			particle.state == FluidSolver::ParticleState::MaturePlume ? 1.0f : 0.0f
+			static_cast<float>(particle.lon * (150.0 / 180.0) - originX),
+			static_cast<float>(particle.alt * altitudeWorldUnitsPerKm - originY),
+			static_cast<float>(-particle.lat * (static_cast<double>(planeHalfDepth_) * 1.5 / 90.0) - originZ),
+			particle.state == FluidSolver::ParticleState::MaturePlume ? 1.0f : 0.0f, // if mature, we change colour
+			static_cast<float>(particle.visualIntensity),
+			static_cast<float>(std::clamp(std::sqrt(particle.parcelVolume / FluidSolver::simParam.parcel_v), 1.0, maxSpriteScale))
 		};
 	}
 	return visibleCount;
@@ -881,18 +898,21 @@ std::size_t Renderer::UpdateParticleBuffer(const std::vector<FluidSolver::Partic
 void Renderer::RenderFrame(const std::vector<FluidSolver::Particle>& particleSnapshot, double simulationTime) {
 	// This single in-flight frame fence also makes the mapped vertex buffer safe to update.
 	(void)device_.waitForFences(*frameFence_, true, std::numeric_limits<uint64_t>::max());
-	const std::size_t visibleParticleCount = UpdateParticleBuffer(particleSnapshot);
 
-	// A minimized window has no drawable extent; retry swapchain creation once
-	// SDL reports usable pixel dimensions again.
+	// A minimized window has no drawable extent; retry swapchain creation once SDL reports usable pixel dimensions again.
 	if (resizeRequested_ || swapChainExtent_.width == 0 || swapChainExtent_.height == 0) {
 		int width = 0;
 		int height = 0;
+
+		// adjust window size accordingly, recreate the swapchain
 		SDL_GetWindowSizeInPixels(window_, &width, &height);
+
+		// minimised so nothing to render
 		if (width <= 0 || height <= 0) {
 			return;
 		}
 		RecreateSwapChain();
+
 		if (resizeRequested_ || swapChainExtent_.width == 0 || swapChainExtent_.height == 0) {
 			return;
 		}
@@ -902,8 +922,7 @@ void Renderer::RenderFrame(const std::vector<FluidSolver::Particle>& particleSna
 	bool recreateAfterPresent = false;
 	try {
 		// Acquisition can invalidate the swapchain after a resize or surface change.
-		const auto [result, acquiredImageIndex] = swapChain_.acquireNextImage(
-			std::numeric_limits<uint64_t>::max(), *imageAvailable_, nullptr);
+		const auto [result, acquiredImageIndex] = swapChain_.acquireNextImage(std::numeric_limits<uint64_t>::max(), *imageAvailable_, nullptr);
 		imageIndex = acquiredImageIndex;
 		recreateAfterPresent = result == vk::Result::eSuboptimalKHR;
 	}
@@ -919,7 +938,7 @@ void Renderer::RenderFrame(const std::vector<FluidSolver::Particle>& particleSna
 		return particle.state != FluidSolver::ParticleState::Unactivated && particle.state != FluidSolver::ParticleState::Extinguished;
 	});
 	const auto& params = FluidSolver::simParam;
-	ImGui::Begin("Simulation");
+	ImGui::Begin("Simulation", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
 	ImGui::Text("Time: %.1f s", simulationTime);
 	ImGui::Text("Active particles: %zu", static_cast<std::size_t>(activeParticles));
 	ImGui::Separator();
@@ -928,8 +947,8 @@ void Renderer::RenderFrame(const std::vector<FluidSolver::Particle>& particleSna
 	ImGui::Text("Cruise duration: %.1f s", params.cruiseTime);
 	ImGui::Text("Cruise altitude: %.1f km", params.cruiseAlt);
 	ImGui::Text("Cruise speed: %.2f m/s", params.cruiseV);
-	ImGui::Text("Temperature: %.2f K", params.cruiseT);
-	ImGui::Text("Pressure: %.0f Pa", params.cruiseP);
+	ImGui::Text("Temperature: %.2f K", params.cruise_temp);
+	ImGui::Text("Pressure: %.0f Pa", params.cruise_press);
 	ImGui::Text("RH (ice): %.1f%%", params.rh_i);
 	ImGui::Separator();
 	ImGui::Text("T_SAC: %.1f% K", params.t_SAC);
@@ -937,6 +956,10 @@ void Renderer::RenderFrame(const std::vector<FluidSolver::Particle>& particleSna
 	ImGui::Text("n_ice after: %.1f", params.n_ice);
 	ImGui::Text("f_a: %f%%", params.f_a * 100.0);
 	ImGui::Text("f_ns: %f%%", params.f_ns * 100.0);
+	ImGui::Separator();
+	ImGui::Text("[F] to speed up simulation");
+	ImGui::Text("[Space] to pause");
+	ImGui::Text("[ArrowKeys] while in pause, move between particles");
 	ImGui::End();
 	ImGui::Render();
 
@@ -945,8 +968,7 @@ void Renderer::RenderFrame(const std::vector<FluidSolver::Particle>& particleSna
 		.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit
 	});
 
-	// Discard the previous frame's contents because the render pass clears the
-	// entire image before drawing.
+	// Discard the previous frame's contents because the render pass clears the entire image before drawing.
 	const vk::ImageMemoryBarrier toColorAttachment{
 		.srcAccessMask = {},
 		.dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
@@ -957,12 +979,9 @@ void Renderer::RenderFrame(const std::vector<FluidSolver::Particle>& particleSna
 		.image = swapChainImages_[imageIndex],
 		.subresourceRange = { vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1 }
 	};
-	commandBuffer_.pipelineBarrier(
-		vk::PipelineStageFlagBits::eTopOfPipe,
-		vk::PipelineStageFlagBits::eColorAttachmentOutput,
-		{}, {}, {}, toColorAttachment);
+	commandBuffer_.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eColorAttachmentOutput, {}, {}, {}, toColorAttachment);
 
-	const vk::ClearColorValue clearColor{
+	const vk::ClearColorValue clearColor{ // default colour of screen
 		.float32 = std::array<float, 4>{ 0.035f, 0.045f, 0.065f, 1.0f }
 	};
 	const vk::RenderingAttachmentInfo colorAttachment{
@@ -978,8 +997,7 @@ void Renderer::RenderFrame(const std::vector<FluidSolver::Particle>& particleSna
 		.colorAttachmentCount = 1,
 		.pColorAttachments = &colorAttachment
 	};
-	// Clear the target and draw the shader-generated plane in one dynamic rendering pass.
-	commandBuffer_.beginRendering(renderingInfo);
+
 
 	const vk::Viewport viewport{
 		.x = 0.0f,
@@ -990,55 +1008,66 @@ void Renderer::RenderFrame(const std::vector<FluidSolver::Particle>& particleSna
 		.maxDepth = 1.0f
 	};
 	const vk::Rect2D scissor{ { 0, 0 }, swapChainExtent_ };
+
 	const float aspectRatio = static_cast<float>(swapChainExtent_.width) / static_cast<float>(swapChainExtent_.height);
-	const float nearPlane = std::min(cameraPreset_ == 2 ? 0.01f : 0.1f, 0.1f * cameraZoom_);
+	const float nearPlane = std::min(0.01f, 0.1f * cameraZoom_);
 	auto projection = glm::perspectiveRH_ZO(glm::radians(45.0f), aspectRatio, nearPlane, 1000.0f);
 	projection[1][1] *= -1.0f;
+
 	const auto toPlaneX = [](double longitude) {
-		const double u = (longitude + 180.0) / 360.0;
-		return static_cast<float>((2.0 * u - 1.0) * 100.0 * 1.5);
+		return longitude * (150.0 / 180.0);
 	};
 	const auto toPlaneZ = [this](double latitude) {
-		const double v = (90.0 - latitude) / 180.0;
-		return static_cast<float>((2.0 * v - 1.0) * planeHalfDepth_ * 1.5);
+		return -latitude * (static_cast<double>(planeHalfDepth_) * 1.5 / 90.0);
 	};
-	glm::vec3 target(toPlaneX(-35.0), 10.0f * altitudeWorldUnitsPerKm, toPlaneZ(47.5));
-	glm::vec3 eye;
+
 	glm::vec3 up(0.0f, 1.0f, 0.0f);
-	switch (cameraPreset_) {
-	case 2: {
-		const auto& params = FluidSolver::simParam;
-		const FluidSolver::FluidSimulationData::latlon start{ params.originLat, params.originLon };
-		const FluidSolver::FluidSimulationData::latlon end{ params.destinationLat, params.destinationLon };
-		FluidSolver::FluidSimulationData route;
-		const double fraction = std::clamp(simulationTime / params.cruiseTime, 0.0, 1.0);
-		const auto center = route.calcRouteCenter(start, end, fraction);
-		const auto before = route.calcRouteCenter(start, end, fraction - 0.0001);
-		const auto after = route.calcRouteCenter(start, end, fraction + 0.0001);
-		target = glm::vec3(toPlaneX(center.lon), static_cast<float>(params.cruiseAlt * altitudeWorldUnitsPerKm), toPlaneZ(center.lat));
-		const glm::vec3 tangent(toPlaneX(after.lon) - toPlaneX(before.lon), 0.0f, toPlaneZ(after.lat) - toPlaneZ(before.lat));
-		const glm::vec3 direction = glm::length(tangent) > 0.0f ? glm::normalize(tangent) : glm::vec3(0.0f, 0.0f, -1.0f);
-		const glm::vec3 left = glm::cross(direction, up);
-		eye = target + (-0.6f * direction -0.02f * left + glm::vec3(0.0f, 0.05f, 0.0f)) * cameraZoom_;
-		break;
+	const float closeFocus = std::clamp((0.1f - cameraZoom_) / 0.09f, 0.0f, 1.0f);
+
+	const float mediumOpacityBoost = 2.0f * std::clamp((1.0f - cameraZoom_) / 0.9f, 0.0f, 1.0f) * (1.0f - closeFocus);
+	const FluidSolver::FluidSimulationData::latlon start{ params.originLat, params.originLon };
+	const FluidSolver::FluidSimulationData::latlon end{ params.destinationLat, params.destinationLon };
+
+	FluidSolver::FluidSimulationData route;
+	const auto selectedTarget = particleCamera_.Target(particleSnapshot);
+	const double targetTime = selectedTarget ? selectedTarget->releaseT : simulationTime;
+	const double fraction = std::clamp(targetTime / params.cruiseTime, 0.0, 1.0);
+
+	const auto center = route.calcRouteCenter(start, end, fraction);
+	const auto before = route.calcRouteCenter(start, end, fraction - 0.0001);
+	const auto after = route.calcRouteCenter(start, end, fraction + 0.0001);
+
+	glm::dvec3 target(toPlaneX(center.lon), params.cruiseAlt * altitudeWorldUnitsPerKm, toPlaneZ(center.lat));
+	if (selectedTarget) {
+		target = glm::dvec3(toPlaneX(selectedTarget->lon), selectedTarget->alt * altitudeWorldUnitsPerKm, toPlaneZ(selectedTarget->lat));
 	}
-	default:
-		eye = target + glm::vec3(0.0f, 120.0f, 160.0f) * cameraZoom_;
-		break;
-	}
-	const auto view = glm::lookAt(eye, target, up);
+
+	const glm::vec3 tangent(static_cast<float>(toPlaneX(after.lon) - toPlaneX(before.lon)), 0.0f, static_cast<float>(toPlaneZ(after.lat) - toPlaneZ(before.lat)));
+	const glm::vec3 direction = glm::length(tangent) > 0.0f ? glm::normalize(tangent) : glm::vec3(0.0f, 0.0f, -1.0f);
+	const glm::vec3 left = glm::cross(direction, up);
+
+	// A manually selected (paused) particle is viewed from the side
+	const glm::vec3 eye = (particleCamera_.IsFollowingNewest() ? -0.6f * direction - 0.03f * left + glm::vec3(0.0f, 0.03f, 0.0f) : -0.6f * left + glm::vec3(0.0f, 0.1f, 0.0f)) * cameraZoom_;
+
+	const std::size_t visibleParticleCount = UpdateParticleBuffer(particleSnapshot, target.x, target.y, target.z);
+	const auto view = glm::lookAt(eye, glm::vec3(0.0f), up);
 	const auto viewProjection = projection * view;
-	const CameraPushConstants camera{
-		viewProjection,
-		glm::vec4(planeHalfDepth_, altitudeWorldUnitsPerKm, 0.0f, 0.0f)
-	};
-	commandBuffer_.bindPipeline(vk::PipelineBindPoint::eGraphics, *graphicsPipeline_);
+	const float pointSize = std::clamp(10.0f / std::sqrt(cameraZoom_), 10.0f, maxPointSize_);
+	const CameraPushConstants camera{viewProjection, glm::vec4(planeHalfDepth_, altitudeWorldUnitsPerKm, 1.0f + 5.0f * closeFocus + mediumOpacityBoost, pointSize), glm::vec4(glm::vec3(target), maxPointSize_)};
+	
+	// Drawing
+	commandBuffer_.beginRendering(renderingInfo);
 	commandBuffer_.setViewport(0, viewport);
 	commandBuffer_.setScissor(0, scissor);
+
+	// Firstly Draw the floor with the image
+	commandBuffer_.bindPipeline(vk::PipelineBindPoint::eGraphics, *graphicsPipeline_);
 	const std::array descriptorSets{ *textureDescriptorSet_ };
 	commandBuffer_.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout_, 0, descriptorSets, {});
 	commandBuffer_.pushConstants(*pipelineLayout_, vk::ShaderStageFlagBits::eVertex, 0, sizeof(camera), &camera);
 	commandBuffer_.draw(6, 1, 0, 0);
+
+	// Then Draw the Particles
 	if (visibleParticleCount != 0) {
 		const std::array vertexBuffers{ *particleBuffer_ };
 		const std::array<vk::DeviceSize, 1> offsets{ 0 };
@@ -1046,6 +1075,8 @@ void Renderer::RenderFrame(const std::vector<FluidSolver::Particle>& particleSna
 		commandBuffer_.bindVertexBuffers(0, vertexBuffers, offsets);
 		commandBuffer_.draw(static_cast<uint32_t>(visibleParticleCount), 1, 0, 0);
 	}
+
+	// Finally Draw the GUI
 	ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), static_cast<VkCommandBuffer>(*commandBuffer_));
 	commandBuffer_.endRendering();
 
@@ -1059,11 +1090,8 @@ void Renderer::RenderFrame(const std::vector<FluidSolver::Particle>& particleSna
 		.image = swapChainImages_[imageIndex],
 		.subresourceRange = { vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1 }
 	};
-	// Make color writes available to the presentation engine.
-	commandBuffer_.pipelineBarrier(
-		vk::PipelineStageFlagBits::eColorAttachmentOutput,
-		vk::PipelineStageFlagBits::eBottomOfPipe,
-		{}, {}, {}, toPresent);
+
+	commandBuffer_.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput, vk::PipelineStageFlagBits::eBottomOfPipe, {}, {}, {}, toPresent);
 	commandBuffer_.end();
 
 	const vk::Semaphore imageAvailable = *imageAvailable_;
@@ -1099,8 +1127,7 @@ void Renderer::RenderFrame(const std::vector<FluidSolver::Particle>& particleSna
 		recreateAfterPresent = true;
 	}
 
-	// This simple single-buffer path can now safely reuse its command buffer and
-	// binary semaphores on the next frame.
+	// This simple single-buffer path can now safely reuse its command buffer and  binary semaphores on the next frame.
 	queue_.waitIdle();
 	if (recreateAfterPresent) {
 		RecreateSwapChain();
@@ -1108,8 +1135,6 @@ void Renderer::RenderFrame(const std::vector<FluidSolver::Particle>& particleSna
 }
 
 void Renderer::RecreateSwapChain() {
-	// A zero-sized window cannot produce a replacement swapchain yet; defer
-	// recreation until RenderFrame sees a drawable extent.
 	int width = 0;
 	int height = 0;
 	SDL_GetWindowSizeInPixels(window_, &width, &height);
@@ -1120,7 +1145,6 @@ void Renderer::RecreateSwapChain() {
 		return;
 	}
 
-	// Ensure no pending work still references the old swapchain or its views.
 	device_.waitIdle();
 	ImGui_ImplVulkan_Shutdown();
 	swapChainImageViews_.clear();

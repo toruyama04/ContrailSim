@@ -28,6 +28,10 @@ void SolverThread::ToggleRunning() noexcept {
 	wakeCondition_.notify_all();
 }
 
+bool SolverThread::IsRunning() const noexcept {
+	return running_.load(std::memory_order_relaxed);
+}
+
 void SolverThread::ToggleFastMode() noexcept {
 	fastMode_.store(!fastMode_.load(std::memory_order_relaxed), std::memory_order_relaxed);
 	wakeCondition_.notify_all();
@@ -43,27 +47,29 @@ std::shared_ptr<const std::vector<FluidSolver::Particle>> SolverThread::GetLates
 }
 
 void SolverThread::SolverLoop(std::stop_token stopToken) {
-	constexpr double simulationStepSeconds = 1.0;
-	constexpr double normalTimeScale = 1.0;
-	constexpr double fastTimeScale = 500.0;
-	// Each step advances one simulated second; fast mode schedules those steps ten times faster.
+	constexpr double simulationStepSeconds = 1.0; // solver advances 1 simulated second
+	constexpr double fastTimeScale = 500.0; // during fast mode, we run 500s per real second
+
 	const std::chrono::duration<double> simulationStep(simulationStepSeconds);
 
 	while (!stopToken.stop_requested()) {
 		std::unique_lock lock(waitMutex_);
 		wakeCondition_.wait(lock, stopToken, [this] {
-			return running_.load(std::memory_order_relaxed);
+			return running_.load(std::memory_order_relaxed); // sim starts paused so will stall here
 		});
-		if (stopToken.stop_requested()) {
+		if (stopToken.stop_requested()) { 
 			return;
 		}
 
 		lock.unlock();
 		while (running_.load(std::memory_order_relaxed) && !stopToken.stop_requested()) {
 			const auto intervalStart = std::chrono::steady_clock::now();
-			const double timeScale = fastMode_.load(std::memory_order_relaxed) ? fastTimeScale : normalTimeScale;
+			const double timeScale = fastMode_.load(std::memory_order_relaxed) ? fastTimeScale : 1.0;
+
 			const std::chrono::duration<double> wallStep(simulationStepSeconds / timeScale);
+
 			solver_.Step(simulationStep);
+
 			const auto deadline = intervalStart + std::chrono::duration_cast<std::chrono::steady_clock::duration>(wallStep);
 			lock.lock();
 			wakeCondition_.wait_until(lock, stopToken, deadline, [this] {

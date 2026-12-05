@@ -7,12 +7,8 @@
 
 namespace FluidSolver {
 
-namespace {
-auto routeSampler(FluidSimulationData::latlon start, FluidSimulationData::latlon end) {
-	const auto deg2rad = [](double degrees) {
-		return degrees * std::numbers::pi_v<double> / 180.0;
-	};
-	// just found the method of great circle naviationg from wikipedia
+auto FluidSimulationData::routeSampler(latlon start, latlon end) {
+	// just used the method of great circle naviationg from wikipedia https://en.wikipedia.org/wiki/Great-circle_navigation
 	const double lat1 = deg2rad(start.lat);
 	const double lon1 = deg2rad(start.lon);
 	const double lat2 = deg2rad(end.lat);
@@ -37,6 +33,41 @@ auto routeSampler(FluidSimulationData::latlon start, FluidSimulationData::latlon
 		return FluidSimulationData::latlon{ phi * 180.0 / std::numbers::pi_v<double>, lon * 180.0 / std::numbers::pi_v<double> };
 	};
 }
+
+std::vector<FluidSimulationData::latlon> FluidSimulationData::calcWaypoints(latlon start, latlon end, const std::vector<double>& fractions) {
+	std::vector<latlon> waypoints;
+	waypoints.reserve(fractions.size() * 2);
+	const auto waypointAtFraction = routeSampler(start, end);
+
+	constexpr double nearbyFraction = 1e-6;
+
+	// we aren't storing the actual waypoint but storing waypoints either side of it (where the engines would be)
+	for (const double fraction : fractions) {
+		// we use lambda taken from RouteSampler
+		const auto center = waypointAtFraction(fraction);
+		
+		// estimate direction of waypoint by finding waypoints just before and after
+		const auto before = waypointAtFraction(std::max(0.0, fraction - nearbyFraction));
+		const auto after = waypointAtFraction(std::min(1.0, fraction + nearbyFraction));
+		const double centerLat = deg2rad(center.lat);
+		const double beforeLat = deg2rad(before.lat);
+		const double afterLat = deg2rad(after.lat);
+		const double dir = std::atan2(std::sin(deg2rad(after.lon - before.lon)) * std::cos(afterLat), std::cos(beforeLat) * std::sin(afterLat) - std::sin(beforeLat) * std::cos(afterLat) * std::cos(deg2rad(after.lon - before.lon)));
+
+		// lambda to add waypoints left and right from centre
+		const auto addOffsetWaypoint = [&](double crossTrackMeters) {
+			const double perpdir = dir + (crossTrackMeters < 0.0 ? -1.0 : 1.0) * std::numbers::pi_v<double> / 2.0;
+			const double angularD = std::abs(crossTrackMeters) / simParam.earthR;
+			const double offsetLat = std::asin(std::sin(centerLat) * std::cos(angularD) + std::cos(centerLat) * std::sin(angularD) * std::cos(perpdir));
+			const double offsetLon = deg2rad(center.lon) + std::atan2(std::sin(perpdir) * std::sin(angularD) * std::cos(centerLat), std::cos(angularD) - std::sin(centerLat) * std::sin(offsetLat));
+			waypoints.push_back({ offsetLat * 180.0 / std::numbers::pi_v<double>, offsetLon * 180.0 / std::numbers::pi_v<double> });
+		};
+		// using lambda to offset the waypoints
+		addOffsetWaypoint(-simParam.wingspan / 2.0);
+		addOffsetWaypoint(simParam.wingspan / 2.0);
+	}
+
+	return waypoints;
 }
 
 void FluidSimulationData::setupSimData() {
@@ -52,41 +83,6 @@ void FluidSimulationData::setupSimData() {
 
 FluidSimulationData::latlon FluidSimulationData::calcRouteCenter(latlon start, latlon end, double fraction) {
 	return routeSampler(start, end)(std::clamp(fraction, 0.0, 1.0));
-}
-
-std::vector<FluidSimulationData::latlon> FluidSimulationData::calcWaypoints(latlon start, latlon end, const std::vector<double>& fractions) {
-	std::vector<latlon> waypoints;
-	waypoints.reserve(fractions.size() * 2);
-	const auto waypointAtFraction = routeSampler(start, end);
-
-	constexpr double nearbyFraction = 1e-6;
-
-	// we aren't storing the actual waypoint but storing waypoints either side of it (where the engines would be)
-	for (const double fraction : fractions) {
-		const auto center = waypointAtFraction(fraction);
-		
-		// estimate direction of waypoint by finding waypoints just before and after
-		const auto before = waypointAtFraction(std::max(0.0, fraction - nearbyFraction));
-		const auto after = waypointAtFraction(std::min(1.0, fraction + nearbyFraction));
-		const double centerLatitude = deg2rad(center.lat);
-		const double beforeLatitude = deg2rad(before.lat);
-		const double afterLatitude = deg2rad(after.lat);
-		const double dir = std::atan2(std::sin(deg2rad(after.lon - before.lon)) * std::cos(afterLatitude), std::cos(beforeLatitude) * std::sin(afterLatitude) - std::sin(beforeLatitude) * std::cos(afterLatitude) * std::cos(deg2rad(after.lon - before.lon)));
-
-		// lambda to add waypoints left and right from centre
-		const auto addOffsetWaypoint = [&](double crossTrackMeters) {
-			const double perpdir = dir + (crossTrackMeters < 0.0 ? -1.0 : 1.0) * std::numbers::pi_v<double> / 2.0;
-			const double angularD = std::abs(crossTrackMeters) / simParam.earthR;
-			const double offsetLatitude = std::asin(std::sin(centerLatitude) * std::cos(angularD) + std::cos(centerLatitude) * std::sin(angularD) * std::cos(perpdir));
-			const double offsetLongitude = deg2rad(center.lon) + std::atan2(std::sin(perpdir) * std::sin(angularD) * std::cos(centerLatitude), std::cos(angularD) - std::sin(centerLatitude) * std::sin(offsetLatitude));
-			waypoints.push_back({ offsetLatitude * 180.0 / std::numbers::pi_v<double>, offsetLongitude * 180.0 / std::numbers::pi_v<double> });
-		};
-		// using lambda to offset the waypoints
-		addOffsetWaypoint(-simParam.wingspan / 2.0);
-		addOffsetWaypoint(simParam.wingspan / 2.0);
-	}
-
-	return waypoints;
 }
 
 // helper function to convert degrees to radians

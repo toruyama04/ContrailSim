@@ -35,6 +35,7 @@ target_link_libraries(imgui PUBLIC
 # Main FluidSolver Project
 add_executable(FluidSolver
 	"src/Solver.cpp"
+	"src/ParticleCamera.cpp"
 	"src/SolverThread.cpp"
 	"src/main.cpp"
 	"src/Application.cpp"

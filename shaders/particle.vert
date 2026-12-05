@@ -3,22 +3,19 @@
 layout(push_constant) uniform Camera {
     mat4 viewProjection;
     vec4 planeAltitude;
+    vec4 origin;
 } camera;
 
 layout(location = 0) in vec3 particlePosition;
-layout(location = 1) in float particleDeposited;
-layout(location = 0) out float isParticleDeposited;
-
-const float planeHalfWidth = 100.0;
-const float planeScale = 1.5;
+layout(location = 1) in float particleMaturePlume;
+layout(location = 2) in float particleIntensity;
+layout(location = 3) in float particleSpriteScale;
+layout(location = 0) out float isParticleMaturePlume;
+layout(location = 1) out float intensity;
 
 void main() {
-    gl_PointSize = 10.0;
-    float u = (particlePosition.x + 180.0) / 360.0;
-    float v = (90.0 - particlePosition.y) / 180.0;
-    float x = (2.0 * u - 1.0) * planeHalfWidth * planeScale;
-    float z = (2.0 * v - 1.0) * camera.planeAltitude.x * planeScale;
-    float y = particlePosition.z * camera.planeAltitude.y;
-    isParticleDeposited = particleDeposited;
-    gl_Position = camera.viewProjection * vec4(x, y, z, 1.0);
+    gl_PointSize = min(camera.planeAltitude.w * particleSpriteScale, camera.origin.w);
+    isParticleMaturePlume = particleMaturePlume;
+    intensity = clamp(particleIntensity, 0.1, 1.0) * camera.planeAltitude.z;
+    gl_Position = camera.viewProjection * vec4(particlePosition, 1.0);
 }

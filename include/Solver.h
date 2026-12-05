@@ -20,7 +20,7 @@ public:
 private:
 	void PublishParticleSnapshot();
 
-	std::atomic<double> simTimeSeconds_{ 0.0 };
+	std::atomic<double> simT{ 0.0 };
 	std::vector<Particle> particles_;
 	std::atomic<std::shared_ptr<const std::vector<Particle>>> latestParticleSnapshot_;
 };

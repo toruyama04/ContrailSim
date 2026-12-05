@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "SimulationData.h"
+#include "ParticleCamera.h"
 
 #include <vulkan/vulkan_raii.hpp>
 #include <SDL3/SDL.h>
@@ -14,8 +15,9 @@ class Renderer {
 
 public:
 	void Initialise(SDL_Window* window);
-	void SetCameraPreset(int preset) noexcept;
 	void ZoomCamera(float wheelDelta) noexcept;
+	void MoveCamera(const std::vector<FluidSolver::Particle>& particles, bool later);
+	void FollowNewestParticle() noexcept;
 	void RequestResize() noexcept;
 	void RenderFrame(const std::vector<FluidSolver::Particle>& particleSnapshot, double simulationTime);
 	void Cleanup();
@@ -34,7 +36,7 @@ private:
 	void CreateParticlePipeline();
 	void CreateCommandResources();
 	void InitialiseImGuiVulkan();
-	std::size_t UpdateParticleBuffer(const std::vector<FluidSolver::Particle>& particleSnapshot);
+	std::size_t UpdateParticleBuffer(const std::vector<FluidSolver::Particle>& particleSnapshot, double originX, double originY, double originZ);
 	void RecreateSwapChain();
 
 	static VKAPI_ATTR vk::Bool32 VKAPI_CALL debugCallback(vk::DebugUtilsMessageSeverityFlagBitsEXT severity, vk::DebugUtilsMessageTypeFlagsEXT type,
@@ -87,8 +89,9 @@ private:
 	void* mappedParticleBuffer_ = nullptr;
 	std::size_t particleBufferCapacity_ = 0;
 	float planeHalfDepth_ = 0.0f;
-	int cameraPreset_ = 1;
+	float maxPointSize_ = 10.0f;
 	float cameraZoom_ = 1.0f;
+	ParticleCamera particleCamera_;
 };
 
 

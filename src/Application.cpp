@@ -21,7 +21,6 @@ void Application::Run() {
 }
 
 // Initialises project metadata, SDL, and an SDL window
-// Also responsible for Initialising render and solver threads
 void Application::Setup() {
 	
 	if (!SDL_SetAppMetadata("Fluid Solver", NULL, NULL)) {
@@ -61,28 +60,29 @@ void Application::MainLoop() {
 					continue;
 				}
 				switch (event.key.key) {
-				case SDLK_1:
-					renderer_.SetCameraPreset(1);
-					break;
-				case SDLK_2:
-					renderer_.SetCameraPreset(2);
-					break;
-				case SDLK_SPACE:
+				case SDLK_SPACE: // space to pause/unpause, if unpausing move camera back to newest particle
 					solverthread_.ToggleRunning();
+					if (solverthread_.IsRunning()) renderer_.FollowNewestParticle();
 					break;
-				case SDLK_F:
+				case SDLK_F: // speeed
 					solverthread_.ToggleFastMode();
+					break;
+				case SDLK_LEFT: // during pause, move left and right to view other particles from side view
+				case SDLK_RIGHT:
+					if (!solverthread_.IsRunning()) {
+						renderer_.MoveCamera(*solverthread_.GetLatestParticleSnapshot(), event.key.key == SDLK_LEFT);
+					}
 					break;
 				}
 			}
-			else if (event.type == SDL_EVENT_MOUSE_WHEEL && !ImGui::GetIO().WantCaptureMouse) {
+			else if (event.type == SDL_EVENT_MOUSE_WHEEL && !ImGui::GetIO().WantCaptureMouse) { // scroll to zoom
 				renderer_.ZoomCamera(event.wheel.y);
 			}
-			else if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
-				event.type == SDL_EVENT_WINDOW_MINIMIZED || event.type == SDL_EVENT_WINDOW_RESTORED) {
+			else if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || event.type == SDL_EVENT_WINDOW_MINIMIZED || event.type == SDL_EVENT_WINDOW_RESTORED) {
 				renderer_.RequestResize();
 			}
 		}
+		// every loop we RenderFrame
 		renderer_.RenderFrame(*solverthread_.GetLatestParticleSnapshot(), solverthread_.GetSimulationTime());
 	}
 }

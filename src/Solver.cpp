@@ -2,10 +2,22 @@
 
 #include "SimulationData.h"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
 namespace FluidSolver {
+
+namespace {
+	double spreadingFactor(std::size_t index) {
+		std::uint32_t hash = static_cast<std::uint32_t>(index) + 0x9e3779b9u;
+		hash = (hash ^ (hash >> 16)) * 0x85ebca6bu;
+		hash = (hash ^ (hash >> 13)) * 0xc2b2ae35u;
+		hash ^= hash >> 16;
+		const double u = 2.0 * static_cast<double>(hash) / 4294967295.0 - 1.0;
+		return 1.0 + simParam.spreadingPerturb * u;
+	}
+}
 
 Solver::Solver() {
 	FluidSimulationData route;
@@ -32,44 +44,70 @@ Solver::Solver() {
 }
 
 void Solver::Step(std::chrono::duration<double> dt) {
-	const double simulationTime = simTimeSeconds_.fetch_add(dt.count(), std::memory_order_relaxed) + dt.count();
+	const double simulationTime = simT.fetch_add(dt.count(), std::memory_order_relaxed) + dt.count();
 
 	if (simParam.t_SAC > 0) return; // shouldn't bother since no contrail will form, stay unactivated..
 
-	constexpr double jetPhaseSeconds = 5.0;
-	constexpr double vortexPhaseSeconds = 15.0;
+	constexpr double jetPhaseSeconds = 150.0;
+	constexpr double vortexPhaseSeconds = 200;
 	const double matureIntensity = simParam.f_a * simParam.f_ns;
 
-	for (auto& particle : particles_) {
-		if (particle.state == ParticleState::Extinguished) {
-			particle.aliveT += dt.count();
+	for (std::size_t index = 0; index < particles_.size(); ++index) {
+		auto& p = particles_[index];
+		if (p.state == ParticleState::Extinguished) {
+			p.aliveT += dt.count();
 			continue;
 		}
-		if (simulationTime < particle.releaseT) {
+		if (simulationTime < p.releaseT) {
 			continue;
 		}
+		p.aliveT = simulationTime - p.releaseT;
 
-		particle.aliveT = simulationTime - particle.releaseT;
-		// Interpolate normalized visual intensity by age, not physical ice density.
-		if (particle.aliveT < jetPhaseSeconds) {
-			particle.state = ParticleState::Jetphase;
-			particle.icedensity = std::lerp(1.0, simParam.f_a, particle.aliveT / jetPhaseSeconds);
+		// we adjust visuals based on lifetime in each phase
+		if (p.aliveT < jetPhaseSeconds) {
+			p.state = ParticleState::Jetphase;
+			p.visualIntensity = std::lerp(1.0, simParam.f_a, p.aliveT / jetPhaseSeconds);
 		}
-		else if (particle.aliveT < jetPhaseSeconds + vortexPhaseSeconds) {
-			particle.state = ParticleState::Vortexphase;
-			particle.icedensity = std::lerp(simParam.f_a, matureIntensity,
-				(particle.aliveT - jetPhaseSeconds) / vortexPhaseSeconds);
+		else if (p.aliveT < jetPhaseSeconds + vortexPhaseSeconds) {
+			p.state = ParticleState::Vortexphase;
+			p.visualIntensity = std::lerp(simParam.f_a, matureIntensity,
+				(p.aliveT - jetPhaseSeconds) / vortexPhaseSeconds);
 		}
 		else {
-			particle.state = ParticleState::MaturePlume;
-			particle.icedensity = matureIntensity;
+			if (p.state != ParticleState::MaturePlume) {
+				p.iceRadius = simParam.initIceRadius;
+				p.iceDensity = simParam.iceDensity;
+				p.parcelVolume = simParam.parcel_v;
+				if (simParam.matureIceCount > 0.0) {
+					// eq for ice radius
+					p.iceRadius = std::cbrt(std::pow(simParam.initIceRadius, 3) + 3.0 * simParam.supersaturation * simParam.rho_vsat * p.parcelVolume /
+						(4.0 * std::numbers::pi * p.iceDensity * simParam.matureIceCount));
+				}
+			}
+			p.state = ParticleState::MaturePlume;
+			p.visualIntensity = matureIntensity;
+
+			const double matureSeconds = std::max(0.0, std::min(dt.count(), p.aliveT - jetPhaseSeconds - vortexPhaseSeconds));
+
+			if (simParam.matureIceCount > 0.0) {
+				// use stokes theorem for settling
+				const double settlingFactor = 2.0 * (p.iceDensity - simParam.airDensity) * simParam.grav / (9.0 * simParam.mu);
+				const double previousSpeed = settlingFactor * p.iceRadius * p.iceRadius;
+
+				// added a spreading factor to make it a little less uniform
+				p.parcelVolume += (simParam.plumeWidth * simParam.parcel_l * previousSpeed + simParam.parcel_v / simParam.spreading_t * spreadingFactor(index)) * matureSeconds;
+				p.iceRadius = std::cbrt(std::pow(simParam.initIceRadius, 3) + 3.0 * simParam.supersaturation * simParam.rho_vsat * p.parcelVolume / (4.0 * std::numbers::pi * p.iceDensity * simParam.matureIceCount));
+				const double settlingSpeed = settlingFactor * p.iceRadius * p.iceRadius;
+				p.alt -= (settlingSpeed / 1000.0) * matureSeconds;
+			}
 		}
+
 	}
 	PublishParticleSnapshot();
 }
 
 double Solver::GetSimulationTime() const noexcept {
-	return simTimeSeconds_.load(std::memory_order_relaxed);
+	return simT.load(std::memory_order_relaxed);
 }
 
 std::shared_ptr<const std::vector<Particle>> Solver::GetLatestParticleSnapshot() const noexcept {

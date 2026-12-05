@@ -17,12 +17,15 @@ public:
 	void Start();
 	void Stop();
 	void ToggleRunning() noexcept;
+	bool IsRunning() const noexcept;
 	void ToggleFastMode() noexcept;
 	double GetSimulationTime() const noexcept;
 	std::shared_ptr<const std::vector<FluidSolver::Particle>> GetLatestParticleSnapshot() const noexcept;
 
 private:
+
 	void SolverLoop(std::stop_token stopToken);
+
 
 	FluidSolver::Solver solver_;
 	std::jthread worker_;
