@@ -10,20 +10,25 @@
 
 namespace FluidSolver {
 
-class Solver {
-public:
-	Solver();
-	void Step(std::chrono::duration<double> deltaTime);
-	double GetSimulationTime() const noexcept;
-	std::shared_ptr<const std::vector<Particle>> GetLatestParticleSnapshot() const noexcept;
+	class Solver {
+	public:
+		Solver();
+		void Step(std::chrono::duration<double> deltaTime);
+		double GetSimulationTime() const noexcept;
+		std::shared_ptr<const std::vector<Particle>> GetLatestParticleSnapshot() const noexcept;
 
-private:
-	void PublishParticleSnapshot();
+		std::size_t getNetWarmed();
 
-	std::atomic<double> simT{ 0.0 };
-	std::vector<Particle> particles_;
-	std::atomic<std::shared_ptr<const std::vector<Particle>>> latestParticleSnapshot_;
-};
+	private:
+		void PublishParticleSnapshot();
+		// void ExportParticlesCsv() const;
+		std::size_t matureEntered_ = 0;
+		FluidSimulationData simData;
+		std::atomic<double> simT{ 0.0 };
+		std::vector<Particle> particles_;
+		std::atomic<std::shared_ptr<const std::vector<Particle>>> latestParticleSnapshot_;
+
+	};
 
 
 } // namespace FluidSolver

@@ -4,7 +4,6 @@
 
 
 int main() {
-
     try
     {
          FluidApplication::Application app;

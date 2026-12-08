@@ -6,9 +6,10 @@
     "vulkan",
     {
       "name": "sdl3",
-      "features": ["vulkan"]
+      "features": [ "vulkan" ]
     },
     "glm",
-    "eigen3"
+    "eigen3",
+    "netcdf-cxx4"
   ]
 }

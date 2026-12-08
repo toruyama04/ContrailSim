@@ -10,6 +10,7 @@ find_package(glm CONFIG REQUIRED)
 find_package(Eigen3 CONFIG REQUIRED)
 # find_package(OpenCL REQUIRED) will add later
 find_package(OpenMP REQUIRED)
+find_package(netCDFCxx CONFIG REQUIRED)
 
 # ImGUI specific
 set(IMGUI_DIR ${CMAKE_SOURCE_DIR}/external/imgui)
@@ -72,6 +73,7 @@ target_compile_definitions(FluidSolver PRIVATE
     VULKAN_HPP_NO_CONSTRUCTORS
 	FLUID_SHADER_DIR="${PLANE_SHADER_OUTPUT_DIR}"
 	FLUID_EARTH_BMP="${CMAKE_CURRENT_SOURCE_DIR}/external/earth.bmp"
+	FLUID_CDF_DATA="${CMAKE_CURRENT_SOURCE_DIR}/external/2019-01-01-00-00-2mins.nc"
 )
 
 target_link_libraries(FluidSolver PRIVATE
@@ -82,4 +84,5 @@ target_link_libraries(FluidSolver PRIVATE
 	Eigen3::Eigen
 	OpenMP::OpenMP_CXX
 	# opencl
+	netCDF::netcdf-cxx4
 )

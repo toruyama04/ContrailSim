@@ -16,6 +16,6 @@ layout(location = 1) out float intensity;
 void main() {
     gl_PointSize = min(camera.planeAltitude.w * particleSpriteScale, camera.origin.w);
     isParticleMaturePlume = particleMaturePlume;
-    intensity = clamp(particleIntensity, 0.1, 1.0) * camera.planeAltitude.z;
+    intensity = clamp(particleIntensity, 0.01, 1.0) * camera.planeAltitude.z;
     gl_Position = camera.viewProjection * vec4(particlePosition, 1.0);
 }

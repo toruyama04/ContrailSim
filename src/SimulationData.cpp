@@ -4,8 +4,80 @@
 #include <cmath>
 #include <numbers>
 #include <stdexcept>
+#include <netcdf>
+#include <netcdf.h>
+#include <string>
 
 namespace FluidSolver {
+
+static std::vector<float> ReadDataBatch(const netCDF::NcVar& variable, std::size_t firstWaypoint, std::size_t waypointCount, std::size_t sampleCount) {
+	std::vector<float> values(waypointCount * sampleCount);
+	variable.getVar({ firstWaypoint, 0 }, { waypointCount, sampleCount }, values.data());
+	return values;
+}
+
+void FluidSimulationData::loadCDF(const std::string& path) {
+	netCDF::NcFile file(path, netCDF::NcFile::read);
+
+	const auto waypointDim = file.getDim("waypoint");
+	const auto sampleDim = file.getDim("sample");
+
+	const std::size_t waypointNum = waypointDim.getSize();
+	const std::size_t sampleNum = sampleDim.getSize();
+
+	const auto ageVariable = file.getVar("sample_age_minutes");
+	const auto lat = file.getVar("latitude");
+	const auto lon = file.getVar("longitude");
+	const auto releaseT = file.getVar("releaseTime");
+
+	timings.resize(sampleNum);
+	ageVariable.getVar(timings.data());
+
+	std::vector<double> latitudes(waypointNum);
+	std::vector<double> longitudes(waypointNum);
+	std::vector<double> releaseTimes(waypointNum);
+
+	lat.getVar(latitudes.data());
+	lon.getVar(longitudes.data());
+	releaseT.getVar(releaseTimes.data());
+
+	waypoints.resize(waypointNum);
+
+	for (std::size_t i = 0; i < waypointNum; ++i) {
+		waypoints[i].lat = latitudes[i];
+		waypoints[i].lon = longitudes[i];
+		waypoints[i].releaseT = releaseTimes[i];
+	}
+
+	const auto temp = file.getVar("temperature");
+	const auto press = file.getVar("pressure");
+	const auto rh_i = file.getVar("rh_i");
+	const auto windU = file.getVar("windu");
+	const auto windV = file.getVar("windv");
+
+	constexpr std::size_t batchSize = 128;
+
+	for (std::size_t start = 0; start < waypointNum; start += batchSize) {
+		const std::size_t count = std::min(batchSize, waypointNum - start);
+
+		const auto temperatures = ReadDataBatch(temp, start, count, sampleNum);
+		const auto pressures = ReadDataBatch(press, start, count, sampleNum);
+		const auto humidities = ReadDataBatch(rh_i, start, count, sampleNum);
+		const auto windsU = ReadDataBatch(windU, start, count, sampleNum);
+		const auto windsV = ReadDataBatch(windV, start, count, sampleNum);
+
+		for (std::size_t row = 0; row < count; ++row) {
+			auto& waypoint = waypoints[start + row];
+			waypoint.data.resize(sampleNum);
+
+			for (std::size_t sample = 0; sample < sampleNum; ++sample) {
+				const std::size_t index = row * sampleNum + sample;
+
+				waypoint.data[sample] = { temperatures[index], pressures[index], humidities[index], windsU[index], windsV[index] };
+			}
+		}
+	}
+}
 
 auto FluidSimulationData::routeSampler(latlon start, latlon end) {
 	// just used the method of great circle naviationg from wikipedia https://en.wikipedia.org/wiki/Great-circle_navigation
@@ -45,7 +117,7 @@ std::vector<FluidSimulationData::latlon> FluidSimulationData::calcWaypoints(latl
 	for (const double fraction : fractions) {
 		// we use lambda taken from RouteSampler
 		const auto center = waypointAtFraction(fraction);
-		
+
 		// estimate direction of waypoint by finding waypoints just before and after
 		const auto before = waypointAtFraction(std::max(0.0, fraction - nearbyFraction));
 		const auto after = waypointAtFraction(std::min(1.0, fraction + nearbyFraction));
