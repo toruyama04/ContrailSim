@@ -11,6 +11,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <locale>
+#include <string>
 
 namespace FluidSolver {
 
@@ -53,7 +54,8 @@ namespace FluidSolver {
 				});
 		}
 		// ExportParticlesCsv();
-		simData.loadCDF(FLUID_CDF_DATA);
+		const std::string path = std::string(FLUID_CDF_DATA) + "/2019-04-01-00-00-2mins.nc";
+		simData.loadCDF(path);
 		PublishParticleSnapshot();
 	}
 
@@ -67,6 +69,13 @@ namespace FluidSolver {
 
 			if (p.state == ParticleState::Extinguished) continue;
 			if (simulationTime < p.releaseT) continue;
+			p.aliveT = simulationTime - p.releaseT;
+
+			constexpr double weatherLifetime = 6.5 * 3600.0;
+			if (p.aliveT >= weatherLifetime) {
+				p.state = ParticleState::Extinguished;
+				continue;
+			}
 
 			p.aliveT = simulationTime - p.releaseT;
 			const AtmosphereData& data = simData.waypoints.at(index).data.at(static_cast<std::size_t>(std::round(p.aliveT / simData.sampleSeconds)));
@@ -168,9 +177,6 @@ namespace FluidSolver {
 					p.iceDensity = simParam.iceDensity;
 					p.parcelVolume = simParam.parcel_v;
 					p.iceRadius = simParam.initIceRadius;
-					const double r0 = simParam.initIceRadius;
-					const double thickness = (p.iceRadius * p.iceRadius) / (r0 * r0) * (simParam.parcel_v / p.parcelVolume);
-					p.visualIntensity = std::clamp(p.f_a_and_ns * thickness, 0.0, 1.0);
 				}
 				const double matureSeconds = std::max(0.0, std::min(dt.count(), p.aliveT - jetPhaseSeconds - vortexPhaseSeconds));
 
@@ -185,6 +191,9 @@ namespace FluidSolver {
 					continue;
 				}
 				p.iceRadius = std::cbrt(r3);
+				const double r0 = simParam.initIceRadius;
+				const double thickness = (p.iceRadius * p.iceRadius) / (r0 * r0) * (simParam.parcel_v / p.parcelVolume);
+				p.visualIntensity = std::clamp(p.f_a_and_ns * thickness, 0.0, 1.0);
 				p.alt -= (settlingFactor * p.iceRadius * p.iceRadius / 1000.0) * matureSeconds;
 			}
 

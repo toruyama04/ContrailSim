@@ -117,37 +117,36 @@ namespace FluidSolver {
 		double plumeWidth = 2.0 * plumeRadius;              // (m)
 		double plumeArea = 2.0 * std::numbers::pi * plumeRadius * plumeRadius; // (m^2)
 		double fuelPerM = ff / cruiseV;             // (kg/m)
-		double waterPerM = fuelPerM * ei_H2O;       // (kg/m)
-		double rhoEmit = waterPerM / plumeArea;     // (kg/m^3)
-		double icePerM = fuelPerM * ei_nvPM * f_a;  // (#/m)
-		double n0 = icePerM / plumeArea;            // (#/m^3)
+		//double waterPerM = fuelPerM * ei_H2O;       // (kg/m)
+		// double rhoEmit = waterPerM / plumeArea;     // (kg/m^3)
+		// double icePerM = fuelPerM * ei_nvPM * f_a;  // (#/m)
+		// double n0 = icePerM / plumeArea;            // (#/m^3)
 
 		// assuming RH_i > 100%, assuming reference value of N_BV, assuming initial vortex circulation, assuming n0_ref....
-		double z_atm = 607.46 * std::pow(((rh_i / 100) - 1), 0.897) * std::pow(cruise_temp / 205, 2.225);
-		double t_205 = cruise_temp - 205;
-		double z_emit = 1106.6 * std::pow(rhoEmit / 1e-5, 0.678 + 0.0116 * t_205) * std::exp(-(0.0807 + 0.000428 * t_205) * t_205);
-		double z_desc = std::sqrt((8 * (10 * wingspan - 70)) / (std::numbers::pi * 0.0115));
-		double n0_ref = 1.287e9;
-		double z_delta = std::pow(n0_ref / n0, 0.16) * (1.27 * z_atm + 0.42 * z_emit) - 0.49 * z_desc;
+		// double z_atm = 607.46 * std::pow(((rh_i / 100) - 1), 0.897) * std::pow(cruise_temp / 205, 2.225);
+		// double t_205 = cruise_temp - 205;
+		// double z_emit = 1106.6 * std::pow(rhoEmit / 1e-5, 0.678 + 0.0116 * t_205) * std::exp(-(0.0807 + 0.000428 * t_205) * t_205);
+		// double z_desc = std::sqrt((8 * (10 * wingspan - 70)) / (std::numbers::pi * 0.0115));
+		// double n0_ref = 1.287e9;
+		// double z_delta = std::pow(n0_ref / n0, 0.16) * (1.27 * z_atm + 0.42 * z_emit) - 0.49 * z_desc;
 
 		// f_ns = proportion of ice that survived vortex sinking
-		double f_ns = 0.42 + (1.31 / std::numbers::pi) * std::atan(-1 + (z_delta / 100));
+		// double f_ns = 0.42 + (1.31 / std::numbers::pi) * std::atan(-1 + (z_delta / 100));
 
-		double m_fuel = 15257.77; // (kg)
-		double fuel_per_p = m_fuel / (waypointNum * 2 + 2); //(kg)
-		double soot_per_p = fuel_per_p * ei_nvPM;
+		// double m_fuel = 15257.77; // (kg)
+		// double fuel_per_p = m_fuel / (waypointNum * 2 + 2); //(kg)
+		// double soot_per_p = fuel_per_p * ei_nvPM;
 
-		double n_ice = soot_per_p * f_a; // Ice crystals per superparticle before vortex survival.
+		// double n_ice = soot_per_p * f_a; // Ice crystals per superparticle before vortex survival.
 
 		// contrail evolution parameters
-		double rho_vsat = e_si / (461.5 * cruise_temp); // (kg/m^3)
-		double supersaturation = std::max(0.0, rh_i / 100.0 - 1.0); // Growth only.
+		// double rho_vsat = e_si / (461.5 * cruise_temp); // (kg/m^3)
+		// double supersaturation = std::max(0.0, rh_i / 100.0 - 1.0); // Growth only.
 		double initIceRadius = 1.0e-6; // (m)
 		double spreading_t = 40.0;     // (s)
-		double spreadingPerturb = 0.6;
 		double parcel_l = cruiseV * cruiseTime / waypointNum;
 		double parcel_v = plumeArea * parcel_l; // (m^3)
-		double matureIceCount = n0 * f_ns * parcel_v;
+		// double matureIceCount = n0 * f_ns * parcel_v;
 
 	};
 

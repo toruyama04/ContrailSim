@@ -947,12 +947,7 @@ void Renderer::RenderFrame(const std::vector<FluidSolver::Particle>& particleSna
 	ImGui::Text("Cruise duration: %.1f s", params.cruiseTime);
 	ImGui::Text("Cruise altitude: %.1f km", params.cruiseAlt);
 	ImGui::Text("Cruise speed: %.2f m/s", params.cruiseV);
-	ImGui::Text("Temperature: %.2f K", params.cruise_temp);
-	ImGui::Text("Pressure: %.0f Pa", params.cruise_press);
-	ImGui::Text("RH (ice): %.1f%%", params.rh_i);
 	ImGui::Separator();
-	ImGui::Text("n_ice before: %.1f", params.soot_per_p);
-	ImGui::Text("n_ice after: %.1f", params.n_ice);
 	ImGui::Separator();
 	ImGui::Text("[F] to speed up simulation");
 	ImGui::Text("[Space] to pause");

@@ -11,6 +11,6 @@ void main() {
     float glow = max((exp(-4.0 * r2) - exp(-4.0)) / (1.0 - exp(-4.0)), 0.0);
     float opacityScale = isParticleMaturePlume > 0.5 ? 0.3 : 0.1;
     float alpha = clamp(intensity * glow * opacityScale, 0.0, 1.0);
-    vec3 color = isParticleMaturePlume > 0.5 ? vec3(0.55, 0.62, 0.72) : vec3(0.0, 0.0, 1.0);
+    vec3 color = isParticleMaturePlume > 0.5 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0);
     fragmentColor = vec4(color, alpha);
 }

@@ -73,7 +73,7 @@ target_compile_definitions(FluidSolver PRIVATE
     VULKAN_HPP_NO_CONSTRUCTORS
 	FLUID_SHADER_DIR="${PLANE_SHADER_OUTPUT_DIR}"
 	FLUID_EARTH_BMP="${CMAKE_CURRENT_SOURCE_DIR}/external/earth.bmp"
-	FLUID_CDF_DATA="${CMAKE_CURRENT_SOURCE_DIR}/external/2019-01-01-00-00-2mins.nc"
+	FLUID_CDF_DATA="${CMAKE_CURRENT_SOURCE_DIR}/external"
 )
 
 target_link_libraries(FluidSolver PRIVATE
