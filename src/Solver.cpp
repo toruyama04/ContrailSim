@@ -52,14 +52,14 @@ namespace FluidSolver {
 				.alt = simParam.cruiseAlt,
 				.releaseT = releaseTimeSeconds
 				});
-		}
+		} 
 		// ExportParticlesCsv();
-		const std::string path = std::string(FLUID_CDF_DATA) + "/2019-04-01-00-00-2mins.nc";
+		const std::string path = std::string(FLUID_CDF_DATA) + "/2019-09-01-00-00-2mins.nc";
 		simData.loadCDF(path);
 		PublishParticleSnapshot();
 	}
 
-	void Solver::Step(std::chrono::duration<double> dt) {
+	void Solver::Step(std::chrono::duration<double> dt) { 
 		const double simulationTime = simT.fetch_add(dt.count(), std::memory_order_relaxed) + dt.count();
 		constexpr double jetPhaseSeconds = 150.0;
 		constexpr double vortexPhaseSeconds = 200;
@@ -95,7 +95,6 @@ namespace FluidSolver {
 				// finding SAC
 				const double g = (simParam.ei_H2O * simParam.cp * data.press) / (simParam.epsilon * simParam.lhv * (1 - simParam.eta));
 
-				if (g <= 0.053) throw std::runtime_error("SAC approximation is outside its valid domain");
 				// Gierens 2021 approximation for T_LM - temp where mixing line is tangent to liquid sat (K)
 				const double log_g = std::log(g - 0.053);
 				const double t_lm = 226.69 + 9.43 * log_g + 0.72 * log_g * log_g;
@@ -160,7 +159,7 @@ namespace FluidSolver {
 				p.f_a_and_ns = p.f_a * f_ns;
 				if (p.f_a_and_ns < 1e-3) { p.state = ParticleState::Extinguished; continue; }
 				p.f_a_and_ns = p.f_a * f_ns;
-				p.iceCount = simParam.fuelPerM * simParam.ei_nvPM * p.f_a_and_ns * simParam.parcel_l;
+				p.iceCount = (fuelPerM / 2.0) * simParam.ei_nvPM * p.f_a_and_ns * simParam.parcel_l;
 				p.visualIntensity = std::lerp(p.f_a, p.f_a_and_ns, (p.aliveT - jetPhaseSeconds) / vortexPhaseSeconds);
 			}
 			else {
@@ -183,7 +182,8 @@ namespace FluidSolver {
 				// use stokes theorem for settling
 				const double settlingFactor = 2.0 * (p.iceDensity - airDensity) * simParam.grav / (9.0 * mu);
 				const double speed = settlingFactor * p.iceRadius * p.iceRadius;
-				p.parcelVolume += (simParam.plumeWidth * simParam.parcel_l * speed + simParam.parcel_v / simParam.spreading_t) * matureSeconds;
+				// p.parcelVolume += (simParam.plumeWidth * simParam.parcel_l * speed + simParam.parcel_v / simParam.spreading_t) * matureSeconds;
+				p.parcelVolume += (simParam.plumeWidth * simParam.parcel_l * speed) * matureSeconds;
 
 				const double r3 = std::pow(simParam.initIceRadius, 3) + 3.0 * supersat * rho_vsat * p.parcelVolume / (4.0 * std::numbers::pi * p.iceDensity * p.iceCount);
 				if (r3 <= 0.0) {
@@ -213,6 +213,16 @@ namespace FluidSolver {
 	std::size_t Solver::getNetWarmed()
 	{
 		return matureEntered_;
+	}
+
+	std::size_t Solver::getParticleNum()
+	{	
+		return particles_.size();
+	}
+
+	double Solver::getParticleAlive(std::size_t i)
+	{
+		return particles_[i].aliveT;
 	}
 
 	void Solver::PublishParticleSnapshot() {

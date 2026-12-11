@@ -116,7 +116,7 @@ namespace FluidSolver {
 		double plumeRadius = 0.4 * vortexSeparation + 1.5;  // (m)
 		double plumeWidth = 2.0 * plumeRadius;              // (m)
 		double plumeArea = 2.0 * std::numbers::pi * plumeRadius * plumeRadius; // (m^2)
-		double fuelPerM = ff / cruiseV;             // (kg/m)
+		//double fuelPerM = ff / cruiseV;             // (kg/m)
 		//double waterPerM = fuelPerM * ei_H2O;       // (kg/m)
 		// double rhoEmit = waterPerM / plumeArea;     // (kg/m^3)
 		// double icePerM = fuelPerM * ei_nvPM * f_a;  // (#/m)

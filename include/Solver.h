@@ -18,6 +18,8 @@ namespace FluidSolver {
 		std::shared_ptr<const std::vector<Particle>> GetLatestParticleSnapshot() const noexcept;
 
 		std::size_t getNetWarmed();
+		std::size_t getParticleNum();
+		double getParticleAlive(std::size_t i);
 
 	private:
 		void PublishParticleSnapshot();

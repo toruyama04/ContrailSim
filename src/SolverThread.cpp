@@ -57,7 +57,7 @@ namespace FluidSolverThread {
 
 	void SolverThread::SolverLoop(std::stop_token stopToken) {
 		constexpr double simulationStepSeconds = 1.0;
-		constexpr double fastTimeScale = 750; // during fast mode, we run 50s per real second
+		constexpr double fastTimeScale = 1000; // during fast mode, we run 50s per real second
 
 		const std::chrono::duration<double> simulationStep(simulationStepSeconds);
 
@@ -106,8 +106,13 @@ namespace FluidSolverThread {
 					const std::size_t entered = solver_.getNetWarmed();
 					const std::size_t total = snapshot->size();
 					const double percentage = 100.0 * static_cast<double>(entered) / total;
+					double contrail_alive_time_sum = 0.0;
+					for (std::size_t i = 0; i < solver_.getParticleNum(); ++i) {
+						contrail_alive_time_sum += solver_.getParticleAlive(i);
+					}
 
 					std::cout << "Entered mature phase: " << entered << " / " << total << " (" << percentage << "%)" << std::endl;
+					std::cout << "Total contrail alive time: " << contrail_alive_time_sum << "\n";
 					break;
 				}
 
